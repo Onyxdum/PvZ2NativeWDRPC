@@ -138,7 +138,8 @@ bool same_contents(const fs::path &a, const fs::path &b) {
 
 bool is_protected(const std::string &rel) {
     std::string l = lower(rel);
-    return l.rfind("userdata/", 0) == 0 || l == "userdata" || (l.size() > 4 && l.compare(l.size() - 4, 4, ".obb") == 0) ||
+    return l.rfind("userdata/", 0) == 0 || l == "userdata" || l.rfind("versions/", 0) == 0 || l == "versions" ||
+           l.rfind("pvz2_migration_backup/", 0) == 0 || (l.size() > 4 && l.compare(l.size() - 4, 4, ".obb") == 0) ||
            l == "libpvz2.so" || l.find("custom") != std::string::npos || l.rfind("pvz2_update_backup/", 0) == 0;
 }
 

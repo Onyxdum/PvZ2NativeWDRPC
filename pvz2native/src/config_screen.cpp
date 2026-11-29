@@ -24,6 +24,8 @@
 #include <pvz2native/input/gamepad.h>
 #include <pvz2native/steam_shortcut.h>
 #include <pvz2native/presence.h>
+#include <pvz2native/version_select.h>
+#include <pvz2native/first_boot_wizard.h>
 
 #include <SDL.h>
 #include <glad/gl.h>
@@ -1475,7 +1477,7 @@ struct EditConfig {
  * ========================================================================= */
 enum class Screen { Main, Resolution, Fps, Language, Currency, Difficulty, Bindings, BindEdit,
                     GamepadBinds, GamepadBindPick, GamepadDevicePick, DisplayPick, Events,
-                    CloudSave, CloudProviderPick, CloudTextEdit };
+                    CloudSave, CloudProviderPick, CloudTextEdit, VersionPick };
 
 /* =========================================================================
  * Global state
@@ -1483,6 +1485,10 @@ enum class Screen { Main, Resolution, Fps, Language, Currency, Difficulty, Bindi
 namespace {
 
 bool g_open = false;
+/* Startup version picker (config_screen_run_version_picker): the settings panel on Screen::VersionPick. */
+bool g_version_picker = false;
+int g_version_pick_result = -2; /* -2 = pending, -1 = quit, else index into pvz2_version_at */
+bool g_version_remember = true;
 bool g_open_requested = false;
 bool g_open_cloud_requested = false;
 bool g_opened_directly_to_cloud = false;
@@ -1699,7 +1705,7 @@ Uint32  g_trans_start_ms = 0;
 float   g_trans_t        = 1.0f;   /* normalised [0,1], 1 = complete */
 
 /* Saved scroll position per screen – restored when navigating back */
-static const int kNumScreens = 15; /* must match Screen enum count */
+static const int kNumScreens = 17; /* must match Screen enum count */
 float   g_saved_scroll[kNumScreens] = {};
 
 /* Remappable pad buttons shown in Gamepad Configuration (Start/A/Back/L-R fixed). */
@@ -1880,7 +1886,76 @@ static void draw_item_slider(float item_x, float iy, float item_w, float item_h,
  * ---------------------------------------------------------------------- */
 
 static bool screen_uses_close_btn(Screen s) {
-	return s == Screen::Main || (s == Screen::CloudSave && g_opened_directly_to_cloud);
+	return s == Screen::Main || s == Screen::VersionPick || (s == Screen::CloudSave && g_opened_directly_to_cloud);
+}
+
+/* Texts of the game-version picker and the Settings row that opens it. */
+enum VersionText { VT_TITLE, VT_ROW, VT_ADD, VT_REMEMBER, VT_LAST, VT_NONE, VT_RESTART };
+static const char *vtxt(VersionText t, const char *locale) {
+	static const char *const kTexts[][7] = {
+		/* en */ {"Game version", "Game version", "Add another version...", "Remember my choice", "recent",
+		          "Only one version is installed: pick Add another version", "Restarting..."},
+		/* es */ {"Versión del juego", "Versión del juego", "Añadir otra versión...", "Recordar mi elección",
+		          "reciente", "Solo hay una versión instalada: elige Añadir otra versión", "Reiniciando..."},
+		/* fr */ {"Version du jeu", "Version du jeu", "Ajouter une autre version...", "Retenir mon choix",
+		          "récente", "Une seule version installée : choisis Ajouter une autre version",
+		          "Redémarrage..."},
+		/* de */ {"Spielversion", "Spielversion", "Weitere Version hinzufügen...", "Auswahl merken",
+		          "zuletzt", "Nur eine Version installiert: Weitere Version hinzufügen wählen",
+		          "Neustart..."},
+		/* pt */ {"Versão do jogo", "Versão do jogo", "Adicionar outra versão...", "Lembrar minha escolha",
+		          "recente", "Só há uma versão instalada: escolha Adicionar outra versão", "Reiniciando..."},
+		/* it */ {"Versione del gioco", "Versione del gioco", "Aggiungi un'altra versione...", "Ricorda la scelta",
+		          "recente", "C'è una sola versione: scegli Aggiungi un'altra versione", "Riavvio..."},
+	};
+	int l = 0;
+	if (locale) {
+		if      (strncmp(locale, "es", 2) == 0) l = 1;
+		else if (strncmp(locale, "fr", 2) == 0) l = 2;
+		else if (strncmp(locale, "de", 2) == 0) l = 3;
+		else if (strncmp(locale, "pt", 2) == 0) l = 4;
+		else if (strncmp(locale, "it", 2) == 0) l = 5;
+	}
+	return kTexts[l][t];
+}
+
+static void toast_push(const char *text);
+
+/* "Add another version" is offered only while a supported version (4.5.2, 6.6.1) is missing. */
+static bool version_can_add(void) {
+	bool has452 = false, has661 = false;
+	for (int k = 0; k < pvz2_version_count(); ++k) {
+		if (strcmp(pvz2_version_at(k), "4.5.2") == 0) has452 = true;
+		if (strcmp(pvz2_version_at(k), "6.6.1") == 0) has661 = true;
+	}
+	return !(has452 && has661);
+}
+
+/* A row of the version picker: a version boots it, the row after them adds a version (setup wizard),
+ * -1 (close button, Escape, B) boots the preselected one. */
+static void version_pick_clicked(int i) {
+	const int n = pvz2_version_count();
+	if (i >= 0 && i < n) {
+		play_sound(g_snd_confirm);
+		g_version_pick_result = i;
+		return;
+	}
+	if (i == n && version_can_add()) {
+		play_sound(g_snd_next);
+		char ver[16] = "";
+		if (pvz2_wizard_add_version(ver, (int)sizeof(ver))) {
+			char msg[96];
+			SDL_snprintf(msg, sizeof(msg), "Plants vs. Zombies 2  %s  OK", ver);
+			toast_push(msg);
+		}
+		return;
+	}
+	for (int k = 0; k < n; ++k)
+		if (strcmp(pvz2_version_at(k), pvz2_version_active()) == 0) {
+			g_version_pick_result = k;
+			return;
+		}
+	g_version_pick_result = n > 0 ? 0 : -1;
 }
 
 static bool g_prev_auth_in_progress = false;
@@ -2109,7 +2184,19 @@ static std::vector<Item> build_items(Screen screen, const Strings *str) {
         items.push_back({str->iap, false, false, g_edit.emulate_iap != 0, ""});
         items.push_back({str->lock_cursor, false, false, g_edit.lock_cursor != 0, ""});
         items.push_back({str->cloud_save, true, false, false, ""});
+        items.push_back({vtxt(VT_ROW, g_edit.locale), true, false, false,
+                         pvz2_version_active()[0] ? pvz2_version_active() : "-"});
         items.push_back({str->exit_program, true, false, false, ""});
+
+    } else if (screen == Screen::VersionPick) {
+        for (int k = 0; k < pvz2_version_count(); ++k) {
+            const bool last = strcmp(pvz2_version_at(k), pvz2_version_active()) == 0 && pvz2_version_count() > 1;
+            std::string label = std::string("Plants vs. Zombies 2  ") + pvz2_version_at(k);
+            if (last) label += std::string("  (") + vtxt(VT_LAST, g_edit.locale) + ")";
+            items.push_back({label, true, false, false, ""});
+        }
+        if (version_can_add()) items.push_back({vtxt(VT_ADD, g_edit.locale), true, false, false, ""});
+        items.push_back({vtxt(VT_REMEMBER, g_edit.locale), false, false, g_version_remember, ""});
 
     } else if (screen == Screen::Resolution) {
         const std::vector<ResOpt> opts = filtered_res_opts(
@@ -2401,6 +2488,12 @@ static void write_overlay_settings_to_ini(void) {
 	}
 
 	auto set_key = [&](const char *section, const char *key, const char *value) {
+		/* A setting each game version keeps for itself goes to its [v<ver>] section. */
+		char vsec[32], vkey[96];
+		if (pvz2_config_version_key(section, key, vsec, sizeof(vsec), vkey, sizeof(vkey))) {
+			section = vsec;
+			key = vkey;
+		}
 		std::string sec_hdr = std::string("[") + section + "]";
 		bool in_sec = false;
 		bool found  = false;
@@ -3201,6 +3294,7 @@ static void draw_panel_content(Screen screen, float dx,
     else if (screen == Screen::CloudSave)  title = str->cloud_save;
     else if (screen == Screen::CloudProviderPick) title = str->cloud_provider;
     else if (screen == Screen::CloudTextEdit) title = cloud_field_title(g_cloud_edit_field, str);
+    else if (screen == Screen::VersionPick) title = vtxt(VT_TITLE, g_edit.locale);
 
     /* BindEdit: use the bind's display name as the title */
     static char s_bind_edit_title[128];
@@ -3491,7 +3585,7 @@ static void draw_panel_content(Screen screen, float dx,
                 icon_margin = sc(kSliderFromRight, s);
             } else if (items[i].is_arrow) {
                 icon_w = sc((float)g_tex_arrow_up.w, s);
-                if (screen == Screen::Main && (int)i == 14 && g_tex_exit_up.id)
+                if (screen == Screen::Main && (int)i == 15 && g_tex_exit_up.id)
                     icon_w = sc((float)g_tex_exit_up.w, s);
             } else if (items[i].is_edit) {
                 icon_w = sc((float)g_tex_edit_up.w, s);
@@ -3525,7 +3619,7 @@ static void draw_panel_content(Screen screen, float dx,
         if (items[i].is_slider) {
             draw_item_slider(item_x, iy, item_w, item_h, s, items[i].slider_t);
         } else if (items[i].is_arrow) {
-            bool is_exit_row = (screen == Screen::Main && (int)i == 14 && g_tex_exit_up.id && g_tex_exit_down.id);
+            bool is_exit_row = (screen == Screen::Main && (int)i == 15 && g_tex_exit_up.id && g_tex_exit_down.id);
             Tex &at = is_exit_row
                 ? (((int)i == g_arrow_pressed_idx) ? g_tex_exit_down : g_tex_exit_up)
                 : (((int)i == g_arrow_pressed_idx) ? g_tex_arrow_down : g_tex_arrow_up);
@@ -3923,7 +4017,8 @@ static void handle_event(const SDL_Event *e) {
 	std::vector<RItem> ritems;
 	if (g_screen == Screen::Main) {
 		/* 0=display 1=res 2=fps 3=lang 4=currency 5=difficulty 6=input 7=gamepad
-		 * 8=events 9=achievements 10=achievement_notify 11=iap 12=lock_cursor 13=cloud 14=exit (Credits is reached from the game's own settings) */
+		 * 8=events 9=achievements 10=achievement_notify 11=iap 12=lock_cursor 13=cloud 14=game version 15=exit
+		 * (Credits is reached from the game's own settings) */
 		ritems.push_back({true, false,false,false,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 0 display */
 		ritems.push_back({true, false,false,false,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 1 res */
 		ritems.push_back({true, false,false,false,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 2 fps */
@@ -3938,7 +4033,12 @@ static void handle_event(const SDL_Event *e) {
 		ritems.push_back({false,false,false,g_edit.emulate_iap!=0,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 11 */
 		ritems.push_back({false,false,false,g_edit.lock_cursor!=0,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 12 */
 		ritems.push_back({true, false,false,false,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 13 cloud save */
-		ritems.push_back({true, false,false,false,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 14 exit */
+		ritems.push_back({true, false,false,false,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 14 game version */
+		ritems.push_back({true, false,false,false,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 15 exit */
+	} else if (g_screen == Screen::VersionPick) {
+		for (int k = 0; k < pvz2_version_count() + (version_can_add() ? 1 : 0); ++k) /* versions + "add another" */
+			ritems.push_back({true, false,false,false,-1,0,0,0,0,nullptr,nullptr,nullptr});
+		ritems.push_back({false,false,false,g_version_remember,-1,0,0,0,0,nullptr,nullptr,nullptr});
 	} else if (g_screen == Screen::Difficulty) {
 		static const char *s_diff_modes[] = {
 			"auto", "off", "1", "2", "3", "4", "5", "6", "7", "8",
@@ -4290,6 +4390,10 @@ static void handle_event(const SDL_Event *e) {
 		if (g_close_pressed && hit(close_x,close_y,close_w,close_h,rx,ry)) {
 			g_close_pressed = false;
 			play_sound(g_snd_close);
+			if (g_version_picker) {
+				version_pick_clicked(-1);
+				return;
+			}
 			if (g_edit.differs_from_live()) {
 				apply_settings_and_close();
 			} else {
@@ -4372,8 +4476,23 @@ static void handle_event(const SDL_Event *e) {
 			if (!hit(item_x, iy, item_w, item_h, rx, ry)) continue;
 
 			if (ritems[i].is_arrow) {
+				if (g_screen == Screen::VersionPick) {
+					version_pick_clicked((int)i);
+					return;
+				}
 				if (g_screen == Screen::Main) {
 					if (i == 14) {
+						/* Game version: restart into the version picker. */
+						if (pvz2_version_count() > 0) {
+							play_sound(g_snd_confirm);
+							if (g_edit.differs_from_live()) write_overlay_settings_to_ini();
+							toast_push(vtxt(VT_RESTART, g_edit.locale));
+							pvz2_version_relaunch_to_picker();
+						}
+						play_sound(g_snd_next);
+						return;
+					}
+					if (i == 15) {
 						/* Exit: no menu click SFX — dialog open plays exit_click. */
 						show_quit_confirm();
 					} else if (i == 9) {
@@ -4473,6 +4592,10 @@ static void handle_event(const SDL_Event *e) {
 				}
 			} else {
 				play_sound(g_snd_check);
+				if (g_screen == Screen::VersionPick) {
+					g_version_remember = !g_version_remember;
+					return;
+				}
 				if (g_screen == Screen::Main) {
 					if (i == 10) {
 						g_edit.achievement_notifications = !g_edit.achievement_notifications;
@@ -4950,6 +5073,77 @@ void config_screen_play_achievement_unlock_sound(void) {
 
 int config_screen_pad_button(int sdl_controller_button) {
 	return pad_button(sdl_controller_button);
+}
+
+int config_screen_run_version_picker(SDL_Window *window, int *remember_io, void (*paint_background)(void)) {
+	if (!window) return -1;
+	g_version_remember = remember_io ? (*remember_io != 0) : true;
+	config_screen_open(window);
+	g_screen = Screen::VersionPick;
+	g_version_picker = true;
+	g_version_pick_result = -2;
+	g_pad_screen = Screen::VersionPick;
+	g_pad_focus = 0;
+	for (int k = 0; k < pvz2_version_count(); ++k)
+		if (strcmp(pvz2_version_at(k), pvz2_version_active()) == 0) g_pad_focus = k;
+
+	std::vector<SDL_GameController *> pads;
+	for (int j = 0; j < SDL_NumJoysticks(); ++j)
+		if (SDL_IsGameController(j))
+			if (SDL_GameController *gc = SDL_GameControllerOpen(j)) pads.push_back(gc);
+
+	while (g_version_pick_result == -2) {
+		SDL_Event e;
+		while (g_version_pick_result == -2 && SDL_PollEvent(&e)) {
+			switch (e.type) {
+				case SDL_QUIT:
+					g_version_pick_result = -1;
+					break;
+				case SDL_CONTROLLERDEVICEADDED:
+					if (SDL_GameController *gc = SDL_GameControllerOpen(e.cdevice.which)) pads.push_back(gc);
+					break;
+				case SDL_CONTROLLERBUTTONDOWN:
+					pad_button(e.cbutton.button);
+					break;
+				case SDL_KEYDOWN: {
+					const SDL_Keycode k = e.key.keysym.sym;
+					if (k == SDLK_ESCAPE) {
+						version_pick_clicked(-1);
+					} else if (k == SDLK_UP || k == SDLK_w) {
+						pad_button(SDL_CONTROLLER_BUTTON_DPAD_UP);
+					} else if (k == SDLK_DOWN || k == SDLK_s) {
+						pad_button(SDL_CONTROLLER_BUTTON_DPAD_DOWN);
+					} else if (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE) {
+						g_pad_active = true;
+						pad_button(SDL_CONTROLLER_BUTTON_A);
+					}
+					break;
+				}
+				default:
+					handle_event(&e);
+					break;
+			}
+		}
+		if (paint_background) {
+			paint_background();
+		} else {
+			glClearColor(0.06f, 0.07f, 0.10f, 1.0f);
+			glClear(GL_COLOR_BUFFER_BIT);
+		}
+		draw(window);
+		SDL_GL_SwapWindow(window);
+		SDL_Delay(4);
+	}
+
+	for (SDL_GameController *gc : pads) SDL_GameControllerClose(gc);
+	g_version_picker = false;
+	g_open = false;
+	g_screen = Screen::Main;
+	g_pad_screen = Screen::Main;
+	g_pad_focus = 0;
+	g_pad_active = false;
+	if (remember_io) *remember_io = g_version_remember ? 1 : 0;
+	return g_version_pick_result;
 }
 
 } // extern "C"

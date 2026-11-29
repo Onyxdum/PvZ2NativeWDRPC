@@ -71,6 +71,12 @@ void config_screen_handle_event(const SDL_Event *e);
  * Takes an SDL_GameControllerButton pressed down; returns 1 if it was used. */
 int config_screen_pad_button(int sdl_controller_button);
 
+/* Startup game-version picker (one install, several versions -- version_select.h), drawn as the settings
+ * panel in `window` (GL context current) over paint_background (may be NULL). Blocks until the player
+ * picks. Returns the index into pvz2_version_at, or -1 if the window was closed. *remember_io is the
+ * "remember my choice" checkbox, in and out. */
+int config_screen_run_version_picker(SDL_Window *window, int *remember_io, void (*paint_background)(void));
+
 /* Render the config screen overlay. Must be called each frame while open,
  * after the game has rendered its frame but before SDL_GL_SwapWindow. */
 void config_screen_draw(SDL_Window *window);
