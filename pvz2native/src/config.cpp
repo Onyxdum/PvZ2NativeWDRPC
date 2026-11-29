@@ -32,6 +32,7 @@
 #include <pvz2native/config.h>
 #include <pvz2native/host_paths.h>
 #include <pvz2native/log.h>
+#include <pvz2native/version_select.h>
 
 #include <cctype>
 #include <cstddef>
@@ -39,6 +40,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <filesystem>
 #include <random>
 #include <string>
 #include <vector>
@@ -918,20 +920,62 @@ bool apply_override_name(const std::string &raw_name, const std::string &raw_val
     return true;
 }
 
-/* Parses an already-open INI stream into g_config. */
+/* Settings each game version keeps for itself in [v<ver>] (as `section.key = value`) when one install
+ * holds several versions (version_select.h). A version without its own entry gets the shared value --
+ * except for the version-only ones, whose shared value belongs to the old single-version layout. */
+struct PerVersionKey { const char *section; const char *key; bool version_only; };
+const PerVersionKey kPerVersionKeys[] = {
+    {"paths", "so", true},           {"paths", "obb", true},          {"paths", "save", true},
+    {"game", "product_version_string", true},
+    {"game", "package_name", false}, {"game", "difficulty", false},   {"game", "difficulty_minigames", false},
+    {"game", "battlez_live", false}, {"game", "emulate_iap", false},  {"video", "fps_limit", false},
+    {"runtime", "use_cdn", false},   {"runtime", "rewrite_cdn", false}, {"runtime", "force_date", false},
+    {"runtime", "allow_repeat_quests", false},
+};
+
+const PerVersionKey *per_version_key(const std::string &section, const std::string &key) {
+    for (const PerVersionKey &k : kPerVersionKeys)
+        if (section == k.section && key == k.key) return &k;
+    return nullptr;
+}
+
+bool is_version_section(const std::string &section) {
+    return section.size() >= 2 && section[0] == 'v' && std::isdigit((unsigned char)section[1]);
+}
+
+/* Parses an already-open INI stream into g_config: the shared sections first, then the active game
+ * version's [v<ver>] section, so its entries win wherever they are in the file. */
 void parse(FILE *f) {
-    std::string section;
-    char line[1024];
-    while (std::fgets(line, sizeof(line), f) != nullptr) {
-        std::string s = trim(line);
-        if (s.empty() || s[0] == ';' || s[0] == '#') continue;
-        if (s.front() == '[' && s.back() == ']') {
-            section = lower(trim(s.substr(1, s.size() - 2)));
-            continue;
+    const std::string active = pvz2_version_active();
+    const std::string vsec = active.empty() ? std::string() : "v" + active;
+    for (int pass = 0; pass < (vsec.empty() ? 1 : 2); ++pass) {
+        std::rewind(f);
+        std::string section;
+        char line[1024];
+        while (std::fgets(line, sizeof(line), f) != nullptr) {
+            std::string s = trim(line);
+            if (s.empty() || s[0] == ';' || s[0] == '#') continue;
+            if (s.front() == '[' && s.back() == ']') {
+                section = lower(trim(s.substr(1, s.size() - 2)));
+                continue;
+            }
+            const std::size_t eq = s.find('=');
+            if (eq == std::string::npos) continue;
+            const std::string key = lower(trim(s.substr(0, eq)));
+            if (pass == 0) {
+                if (is_version_section(section)) continue;
+                if (!vsec.empty()) {
+                    const PerVersionKey *pk = per_version_key(section, key);
+                    if (pk != nullptr && pk->version_only) continue;
+                }
+                apply(section, key, s.substr(eq + 1));
+            } else {
+                if (section != vsec) continue;
+                const std::size_t dot = key.find('.');
+                if (dot == std::string::npos) continue;
+                apply(key.substr(0, dot), key.substr(dot + 1), s.substr(eq + 1));
+            }
         }
-        const std::size_t eq = s.find('=');
-        if (eq == std::string::npos) continue;
-        apply(section, lower(trim(s.substr(0, eq))), s.substr(eq + 1));
     }
 }
 
@@ -1325,6 +1369,31 @@ bool file_exists_at(const std::string &p) {
 
 void finish_defaults(const char *base_dir) {
     const std::string base = base_with_sep(base_dir);
+    if (pvz2_version_dir()[0] != '\0') {
+        /* One install, several versions: the game files and prefs.dat live in versions/<ver>/, and a
+         * relative [v<ver>] paths.* entry is relative to that folder. */
+        const std::string vdir = pvz2_version_dir();
+        std::string def_obb = vdir + kDefaultObbName;
+        if (!file_exists_at(def_obb)) {
+            std::error_code ec;
+            for (const auto &e : std::filesystem::directory_iterator(std::filesystem::path(std::u8string(vdir.begin(), vdir.end())), ec)) {
+                const std::u8string n8 = e.path().filename().u8string();
+                const std::string name(n8.begin(), n8.end());
+                const std::string n = lower(name);
+                if (n.size() > 4 && n.compare(n.size() - 4, 4, ".obb") == 0) {
+                    def_obb = vdir + name;
+                    break;
+                }
+            }
+        }
+        const std::string def_save = file_exists_at(vdir + "save/prefs.dat") ? vdir + "save" : vdir;
+        finish_path(g_config.so_path, sizeof(g_config.so_path), vdir.c_str(), vdir + kDefaultSoName);
+        finish_path(g_config.obb_path, sizeof(g_config.obb_path), vdir.c_str(), def_obb);
+        finish_path(g_config.save_dir, sizeof(g_config.save_dir), vdir.c_str(), def_save);
+        if (g_config.product_version_string[0] == '\0')
+            std::snprintf(g_config.product_version_string, sizeof(g_config.product_version_string), "%s",
+                          pvz2_version_active());
+    }
     const std::string def_so = (!file_exists_at(base + kDefaultSoName) && file_exists_at(base + "lib/libPVZ2.so")) ? (base + "lib/libPVZ2.so") : (base + kDefaultSoName);
     const std::string def_obb = (!file_exists_at(base + kDefaultObbName) && file_exists_at(base + "lib/main.147.com.ea.game.pvz2_row.obb")) ? (base + "lib/main.147.com.ea.game.pvz2_row.obb") : (base + kDefaultObbName);
     const std::string def_save = (file_exists_at(base + "save/prefs.dat")) ? (base + "save") : base;
@@ -1677,8 +1746,9 @@ void heal_config_ini(const char *ini_path) {
 std::string g_base_dir;
 
 void resolve_override_paths() {
-    finish_path(g_config.so_path, sizeof(g_config.so_path), g_base_dir.c_str(), g_base_dir + kDefaultSoName);
-    finish_path(g_config.obb_path, sizeof(g_config.obb_path), g_base_dir.c_str(), g_base_dir + kDefaultObbName);
+    const std::string base = pvz2_version_dir()[0] != '\0' ? std::string(pvz2_version_dir()) : g_base_dir;
+    finish_path(g_config.so_path, sizeof(g_config.so_path), base.c_str(), base + kDefaultSoName);
+    finish_path(g_config.obb_path, sizeof(g_config.obb_path), base.c_str(), base + kDefaultObbName);
 }
 
 }  // namespace
@@ -2011,8 +2081,22 @@ extern "C" int pvz2_config_update_gamepad_bind(const char *button, const char *b
     return 1;
 }
 
+extern "C" int pvz2_config_version_key(const char *section, const char *key, char *out_section,
+                                       int section_cap, char *out_key, int key_cap) {
+    if (section == nullptr || key == nullptr || pvz2_version_active()[0] == '\0') return 0;
+    if (per_version_key(lower(section), lower(key)) == nullptr) return 0;
+    std::snprintf(out_section, (std::size_t)section_cap, "v%s", pvz2_version_active());
+    std::snprintf(out_key, (std::size_t)key_cap, "%s.%s", section, key);
+    return 1;
+}
+
 static void patch_ini_section_key(std::vector<std::string> &lines, const char *section,
                                   const char *key, const char *value) {
+    char vsec[32], vkey[96];
+    if (pvz2_config_version_key(section, key, vsec, sizeof(vsec), vkey, sizeof(vkey))) {
+        section = vsec;
+        key = vkey;
+    }
     const std::string sect = std::string("[") + section + "]";
     const std::string new_line = std::string(key) + " = " + value + "\n";
     bool in_section = false;

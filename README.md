@@ -46,6 +46,14 @@
 2. Abre `pvz2.exe` (Windows) o `pvz2` / `pvz2.AppImage` (Linux).
 3. La primera vez saldrá un asistente: selecciona el APK (o XAPK / ZIP) y el OBB de la **v4.5.2** o la **v6.6.1**; extraerá `libPVZ2.so`, copiará el OBB, creará `config.ini` y abrirá el juego.
 
+**¿Dónde está el OBB?** El APK no lo trae: en Android lo descarga Google Play aparte, después de instalar. Para sacarlo de tu móvil:
+1. Instala esa misma versión del juego en el móvil y ábrela una vez, hasta que termine de descargar sus datos.
+2. Conecta el móvil al PC por USB y elige "Transferencia de archivos".
+3. En el PC entra en `Android\obb\com.ea.game.pvz2_na` (o `com.ea.game.pvz2_row`).
+4. Copia `main.<número>.com.ea.game.pvz2_na.obb` (unos 550 MB) al PC y selecciónalo en el asistente.
+
+El OBB tiene que ser de la misma versión que el APK.
+
 Si prefieres hacerlo a mano, pon `libPVZ2.so` y `data.obb` junto al ejecutable (en la 6.6.1 hace falta también `libNimble.so`). En macOS funciona la versión de Windows usando [Whisky](https://getwhisky.app/) o CrossOver.
 
 Casi todo se puede cambiar desde los ajustes del juego (`Esc`). Lo avanzado está en `config.ini`, y la mayoría de opciones también se pueden pasar por línea de comandos (por ejemplo, `--fullscreen=0`).
@@ -86,6 +94,14 @@ Casi todo se puede cambiar desde los ajustes del juego (`Esc`). Lo avanzado est�
 2. Run `pvz2.exe` (Windows) or `pvz2` / `pvz2.AppImage` (Linux).
 3. On first launch, a wizard will open: pick the **v4.5.2** or **v6.6.1** APK (or XAPK / ZIP) and OBB; it will extract `libPVZ2.so`, copy the OBB, write `config.ini`, and launch the game.
 
+**Where is the OBB?** The APK does not contain it: on Android, Google Play downloads it separately after install. To get it from your phone:
+1. Install that same game version on the phone and open it once, until it finishes downloading its data.
+2. Connect the phone to the PC over USB and choose "File transfer".
+3. On the PC, open `Android\obb\com.ea.game.pvz2_na` (or `com.ea.game.pvz2_row`).
+4. Copy `main.<number>.com.ea.game.pvz2_na.obb` (about 550 MB) to the PC and select it in the wizard.
+
+The OBB must be from the same version as the APK.
+
 If you'd rather do it manually, put `libPVZ2.so` and `data.obb` next to the executable (and `libNimble.so` for 6.6.1). On macOS, you can run the Windows build with [Whisky](https://getwhisky.app/) or CrossOver.
 
 Almost everything can be changed from the in-game settings (`Esc`). Advanced options live in `config.ini`, and most can also be passed via command-line flags (for example, `--fullscreen=0`).
@@ -120,7 +136,6 @@ The code lives in [pvz2native/](pvz2native/). Only [game/symbols.cpp](pvz2native
 | --- | --- |
 | **4.5.2** (2016) | 🟢 Jugable / Playable |
 | **6.6.1** (2018) | 🟡 En pruebas / In testing (Batallaz funcional / Battlez working) |
-| **1.6.10** (2013) | 🟢 Jugable / Playable |
 
 ## Compilar / Building
 

@@ -34,8 +34,7 @@ constexpr std::uint32_t kCount(const char *const (&)[N]) {
     return (std::uint32_t)N;
 }
 
-/* Native_GameAppInitialize's declared objects for 1.6.10 and 4.5.2, which share
- * the same eight-object signature -- the third being an AndroidFacebookDriver
+/* Native_GameAppInitialize's declared objects for 4.5.2: an eight-object signature -- the third being an AndroidFacebookDriver
  * that 9.6.1 no longer has. */
 const char *const kGameAppInitArgsLegacy[] = {
     "com/popcap/SexyAppFramework/AndroidSurfaceView",
@@ -57,7 +56,7 @@ const char *const kGameAppInitArgsLegacy[] = {
  *    Lcom/popcap/SexyAppFramework/GooglePlay/GooglePlayAchievements;
  *    Lcom/popcap/SexyAppFramework/GooglePlay/GooglePlayLeaderboard;
  *    Lcom/popcap/SexyAppFramework/AndroidNotification;)Z
- * Seven, not the eight of 1.6/4.5.2 -- AndroidFacebookDriver is gone. */
+ * Seven, not the eight of 4.5.2 -- AndroidFacebookDriver is gone. */
 const char *const kGameAppInitArgs961[] = {
     "com/popcap/SexyAppFramework/AndroidSurfaceView",
     "com/popcap/SexyAppFramework/AndroidHttpProxy",
@@ -69,56 +68,7 @@ const char *const kGameAppInitArgs961[] = {
 };
 
 const GameSymbols kVersions[] = {
-    /* --- 1.6.10 (2013, armeabi-v7a) ------------------------------------- */
-    {
-        .version = "1.6.10",
-        .native = {
-            .game_app_initialize                = 0x9eaf98,
-            .application_will_finish_launching  = 0x9ebfb8,
-            .application_did_finish_launching   = 0x9ec0d8,
-            .application_will_become_foreground = 0x9ec0f4,
-            .application_did_become_active      = 0x9ec100,
-            .on_surface_created                 = 0x9f1878,
-            .on_surface_changed                 = 0x9f1914,
-            .on_draw_frame                      = 0x9f1944,
-            /* No PumpMessageQueue: onDrawFrame drains the queue itself. */
-        },
-        .surface_changed_pad = 2,
-        .global = {
-            .app        = 0xd55650, /* dword_D55650 -- LawnApp          */
-            .app_driver = 0xdc8fd4, /* dword_DC8FD4 -- AndroidAppDriver */
-        },
-        .fn = {
-            .string_ctor = 0xb75560, /* std::string(const char*, allocator) */
-        },
-        /* jni_native.http_transaction_error: 1.6 reaches the menu, left untouched.
-         * patch: not mapped -- nothing is rewritten, so its store behaves exactly
-         * as it always has.
-         * probe: frame-gate offsets not located for 1.6. */
-        .input = {
-            .driver        = 68,
-            .scaler        = 696,
-            .touch_begin   = 192,
-            .touch_end     = 196,
-            .touch_stride  = 48,
-            .multitouch    = 220,
-            .touch_active  = 221,
-            .scaler_fields = 176,
-            .vt_touch_down = 432,
-            .vt_touch_up   = 436,
-            .vt_touch_move = 440,
-        },
-        .fingerprint_draw_frame    = 0xE59F0014E92D4800ull, /* PUSH {R11,LR}; LDR R0,=...        */
-        .fingerprint_game_app_init = 0xE24DD094E92D4FF0ull, /* PUSH {R4-R11,LR}; SUB SP,SP,#0x94 */
-        .game_app_init_args      = kGameAppInitArgsLegacy,
-        .game_app_init_arg_count = kCount(kGameAppInitArgsLegacy),
-    },
-
     /* --- 4.5.2 (2016, armeabi-v7a, 18MB) ---------------------------------
-     *
-     * Same ARM32 binary shape as 1.6 and the same eight natives with the same
-     * JNI signatures, so nothing in runtime/ or engine/ needed to change to
-     * reach it -- which was the whole point of splitting this table out.
      *
      * Only three natives are registered from JNI_OnLoad here (GameAppInitialize,
      * GameAppTeardown, getGooglePlayAPIKey); the rest live in two more
@@ -146,7 +96,7 @@ const GameSymbols kVersions[] = {
         .surface_changed_pad = 1, /* body reads r2/r3 -- plain static native */
         .global = {
             /* LawnApp is not located yet; the driver is the pointer
-             * onSurfaceCreated and onDrawFrame dereference (1.6's dword_DC8FD4). */
+             * onSurfaceCreated and onDrawFrame dereference. */
             .app_driver = 0x117a734,
             .lawn_app_got   = 0x110c734,
             .gsm_got        = 0x110c7a0,

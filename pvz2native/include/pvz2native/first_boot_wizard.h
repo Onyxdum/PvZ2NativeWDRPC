@@ -14,6 +14,11 @@ extern "C" {
  * Returns 1 if files are ready to boot, or 0 if cancelled / failed. */
 int pvz2_ensure_required_files(const pvz2_config_t *cfg);
 
+/* Setup wizard for one more game version (Game version picker -> Add another version): asks for the
+ * APK/XAPK/ZIP and OBB, installs them into versions/<ver>/ and writes the version into out_ver.
+ * Returns 0 if cancelled or that version is already installed. */
+int pvz2_wizard_add_version(char *out_ver, int out_cap);
+
 #ifdef __cplusplus
 }
 #endif

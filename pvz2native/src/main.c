@@ -36,6 +36,7 @@ extern void pvz2_joust_live_shutdown(void);
 #include <pvz2native/save_dates.h>
 #include <pvz2native/steam_shortcut.h>
 #include <pvz2native/updater.h>
+#include <pvz2native/version_select.h>
 
 
 /* Set once the window exists, so input mapping can use logical window coords. */
@@ -1928,6 +1929,51 @@ void pvz2_host_set_pointer_hidden(int hidden) {
     SDL_ShowCursor(hidden ? SDL_DISABLE : SDL_ENABLE);
 }
 
+/* Reads config.ini from the portable data folder and applies --section.key=value overrides. Run again
+ * when the game version changes (its [v<ver>] section and folder change what the settings resolve to). */
+static void load_config_and_overrides(int argc, char **argv) {
+    char *base_path = pvz2_host_data_path();
+    char ini_path[1024];
+    SDL_snprintf(ini_path, sizeof(ini_path), "%sconfig.ini", base_path ? base_path : "");
+    pvz2_config_load(ini_path, base_path ? base_path : "");
+    if (base_path) SDL_free(base_path);
+
+    for (int i = 1; i < argc; ++i) {
+        const char *arg = argv[i];
+        if (!arg || strncmp(arg, "--", 2) != 0) continue;
+        if (strcmp(arg, "--help") == 0 || strcmp(arg, "-h") == 0) continue;
+        if (strcmp(arg, "--pick-version") == 0 || strncmp(arg, "--boot-version=", 15) == 0) continue;
+
+        const char *eq = strchr(arg + 2, '=');
+        if (!eq || eq == arg + 2) {
+            pvz2_log("[config] override ignored: %s (expected --key=value)", arg);
+            continue;
+        }
+
+        char name[128];
+        size_t name_len = (size_t)(eq - (arg + 2));
+        if (name_len >= sizeof(name)) name_len = sizeof(name) - 1;
+        memcpy(name, arg + 2, name_len);
+        name[name_len] = '\0';
+
+        const char *value = eq + 1;
+        if (!pvz2_config_override(name, value)) {
+            pvz2_log("[config] override ignored: %s (unknown/ambiguous or unsupported key)", arg);
+        }
+    }
+}
+
+/* Background of the startup version picker: the loading screen, not yet presented. */
+static int g_picker_have_splash = 0;
+static void paint_picker_background(void) {
+    if (g_picker_have_splash) {
+        draw_boot_splash_layer(g_window, 1.0f, 1, 0);
+    } else {
+        glClearColor(0.06f, 0.07f, 0.10f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+    }
+}
+
 int main(int argc, char **argv) {
     const char *pending_invite_uri = NULL;
     for (int i = 1; i < argc; ++i) {
@@ -1954,36 +2000,15 @@ int main(int argc, char **argv) {
      * relative to it. Loose binary / Windows: same as the exe folder. AppImage:
      * dirname($APPIMAGE) so data.obb + libPVZ2.so sit next to the .AppImage
      * while UI assets stay inside the mount (see pvz2_host_install_path). */
-    char *base_path = pvz2_host_data_path();
-    char ini_path[1024];
-    SDL_snprintf(ini_path, sizeof(ini_path), "%sconfig.ini", base_path ? base_path : "");
-    pvz2_config_load(ini_path, base_path ? base_path : "");
-
-    for (int i = 1; i < argc; ++i) {
-        const char *arg = argv[i];
-        if (!arg || strncmp(arg, "--", 2) != 0) continue;
-        if (strcmp(arg, "--help") == 0 || strcmp(arg, "-h") == 0) continue;
-
-        const char *eq = strchr(arg + 2, '=');
-        if (!eq || eq == arg + 2) {
-            pvz2_log("[config] override ignored: %s (expected --key=value)", arg);
-            continue;
-        }
-
-        char name[128];
-        size_t name_len = (size_t)(eq - (arg + 2));
-        if (name_len >= sizeof(name)) name_len = sizeof(name) - 1;
-        memcpy(name, arg + 2, name_len);
-        name[name_len] = '\0';
-
-        const char *value = eq + 1;
-        if (!pvz2_config_override(name, value)) {
-            pvz2_log("[config] override ignored: %s (unknown/ambiguous or unsupported key)", arg);
-        }
-    }
-
-    if (base_path) SDL_free(base_path);
+    /* One install can hold several game versions (versions/<ver>/, see version_select.h): an older
+     * single-version install is moved there first, and the chosen version's folder becomes the current
+     * directory, so its saves are the ones every relative userdata/ path reaches. */
+    pvz2_versions_prepare(argc, argv);
+    load_config_and_overrides(argc, argv);
+    char loaded_version[32];
+    SDL_snprintf(loaded_version, sizeof(loaded_version), "%s", pvz2_version_active());
     const pvz2_config_t *cfg = pvz2_config();
+
     const int show_console = cfg->console != 0 && cfg->log_file[0] == '\0';
     int hide_log_console = 0;
 #ifdef _WIN32
@@ -2007,11 +2032,14 @@ int main(int argc, char **argv) {
         SDL_Quit();
         return 1;
     }
+    /* The first-boot wizard of a fresh install puts the game into versions/<ver>/: read the settings
+     * again for it. */
+    if (strcmp(loaded_version, pvz2_version_active()) != 0) {
+        load_config_and_overrides(argc, argv);
+        SDL_snprintf(loaded_version, sizeof(loaded_version), "%s", pvz2_version_active());
+    }
     pvz2_check_steam_shortcut_prompt();
-    pvz2_fix_future_save_dates();
-    friends_claim_gifts_at_boot();
     friends_register_url_protocol();
-    if (pending_invite_uri) friends_handle_invite_uri(pending_invite_uri);
     pvz2_check_updates_async();
 
     /* PvZ2's .so only imports gl* symbols, never egl* -- on real Android the
@@ -2125,6 +2153,34 @@ int main(int argc, char **argv) {
     /* Freeze touch-space against the final startup drawable (windowed or
      * fullscreen), then let later resizes use update_window_size(). */
     sync_initial_surface_size();
+
+    /* Two game versions and nothing remembered (or Shift held, or Settings -> Game version): the
+     * player picks one here, over the loading screen. */
+    if (pvz2_version_picker_pending()) {
+        g_picker_have_splash = have_splash;
+        int remember = pvz2_version_remember();
+        const int picked = config_screen_run_version_picker(window, &remember, paint_picker_background);
+        if (picked < 0) {
+            config_screen_shutdown();
+            SDL_GL_DeleteContext(gl_context);
+            SDL_DestroyWindow(window);
+            pvz2_host_pre_sdl_quit();
+            SDL_Quit();
+            return 0;
+        }
+        pvz2_version_activate(pvz2_version_at(picked), remember);
+        if (strcmp(loaded_version, pvz2_version_active()) != 0) {
+            load_config_and_overrides(argc, argv);
+            SDL_snprintf(loaded_version, sizeof(loaded_version), "%s", pvz2_version_active());
+            pvz2_log("[path] so=%s", cfg->so_path);
+            pvz2_log("[path] obb=%s", cfg->obb_path);
+        }
+        paint_startup_frame(window, have_splash);
+    }
+    /* These read or write the chosen version's saves (userdata/). */
+    pvz2_fix_future_save_dates();
+    friends_claim_gifts_at_boot();
+    if (pending_invite_uri) friends_handle_invite_uri(pending_invite_uri);
 
     /* Resolved from config.ini above: <exe>/libPVZ2.so by default, or the
      * [paths] so override. The matching .obb is resolved the same way and read

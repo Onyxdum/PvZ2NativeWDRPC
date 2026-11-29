@@ -348,6 +348,11 @@ void pvz2_config_set_battlez_live(int on);
 /* Updates [paths] so/obb, [game] package_name, and [game] product_version_string in memory and persists to config.ini. */
 void pvz2_config_set_paths_and_package(const char *so_path, const char *obb_path, const char *package_name, const char *version_str);
 
+/* When one install holds several game versions and [section] key is one of the settings each version
+ * keeps for itself, gives the name it is stored under in config.ini ([v<ver>], `section.key`) and returns 1. */
+int pvz2_config_version_key(const char *section, const char *key, char *out_section, int section_cap,
+                            char *out_key, int key_cap);
+
 #ifdef __cplusplus
 }  /* extern "C" */
 #endif

@@ -851,7 +851,8 @@ function Merge-IniConfig([string]$destFile, [string]$srcFile) {
 $plan = New-Object System.Collections.Generic.List[object]
 Get-ChildItem -LiteralPath $src -Recurse -File | ForEach-Object {
     $rel = $_.FullName.Substring($src.Length).TrimStart('\')
-    if ($rel -like 'userdata\*' -or $rel -ieq 'userdata' -or $rel -like '*.obb' -or
+    if ($rel -like 'userdata\*' -or $rel -ieq 'userdata' -or $rel -like 'versions\*' -or $rel -ieq 'versions' -or
+        $rel -like 'pvz2_migration_backup\*' -or $rel -like '*.obb' -or
         $rel -ieq 'libPVZ2.so' -or $rel -like '*custom*' -or $rel -like 'pvz2_update_backup\*') {
         return
     }
