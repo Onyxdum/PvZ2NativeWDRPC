@@ -661,6 +661,36 @@ void start(DexCall &d) {
             d.ret(0);
             return;
         }
+    } else if (is_get && tx.native != 0 && tx.url.find("://pvz2-live.ecs.popcap.com/") != std::string::npos) {
+        /* The game's CDN: a file the owner's server lists (cdn_server_file) replaces the OBB's copy for
+         * every player. Asked on a worker thread and handed to the engine between frames, like Battlez; the
+         * OBB's copy is read here first (the guest's files are not for other threads). */
+        std::string src;
+        std::vector<std::uint8_t> local;
+        const bool have_local = resolve_cdn_body(d.c.rt, tx.url, src, local);
+        const std::string name = ascii_lower_copy(basename_of(url_rel_path(tx.url)));
+        const std::uint32_t thiz = d.thiz;
+        const TxInfo t = tx;
+        std::thread([thiz, t, name, have_local, src, local]() {
+            std::vector<std::uint8_t> body;
+            std::string source;
+            int status = 200;
+            if (cdn_server_file(name, body, source)) {
+            } else if (have_local) {
+                body = local;
+                source = src;
+            } else {
+                status = 0;
+            }
+            if (status == 200)
+                pvz2_log("[http] serving GET %s -> %s (%zu bytes)", t.url.c_str(), source.c_str(), body.size());
+            else
+                pvz2_log("[http] failing GET %s (no CDN copy)", t.url.c_str());
+            std::lock_guard<std::mutex> lk(g_lock);
+            g_joust_done.push_back({thiz, t.native, status, std::string(body.begin(), body.end())});
+        }).detach();
+        d.ret(0);
+        return;
     } else if (is_get && !tx.url.empty()) {
         std::string src;
         std::vector<std::uint8_t> body;
