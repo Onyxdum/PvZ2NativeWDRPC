@@ -912,6 +912,126 @@ std::vector<std::uint8_t> joust_schedule_fetch(std::string &source) {
     return joust_schedule_rton();
 }
 
+namespace {
+
+/* --- CDN files from the owner's server -------------------------------------- */
+
+const char kCdnKeepDir[] = "userdata/cdn_server";
+std::mutex g_cdn_lock;
+bool g_cdn_index_done = false;
+bool g_cdn_online = false;
+std::map<std::string, std::string> g_cdn_index; /* lowercase name -> sha1 the server lists */
+
+std::string cdn_server_base() {
+    const Pvz2CloudConfig *cloud = pvz2_cloud_config();
+    std::string base = (cloud && cloud->nas_server_url[0]) ? cloud->nas_server_url : PVZ2_DEFAULT_NAS_SERVER_URL;
+    while (!base.empty() && base.back() == '/') base.pop_back();
+    return base;
+}
+
+/* GET with curl; the HTTP status (0 = no answer). */
+int cdn_curl_get(const std::string &target, std::vector<std::uint8_t> &out) {
+    const std::filesystem::path dir = std::filesystem::temp_directory_path();
+    static std::atomic<unsigned> s_seq{0};
+    const std::string tag = "pvz2_cdn_" + std::to_string(s_seq.fetch_add(1)) + "_";
+    const std::filesystem::path out_file = dir / (tag + "out.bin");
+    const std::filesystem::path code_file = dir / (tag + "code.txt");
+    const std::string cmd = "curl -sS -m 8 -o \"" + out_file.string() + "\" -w \"%{http_code}\" \"" + target +
+                            "\" > \"" + code_file.string() + "\"";
+    const int rc = run_hidden(cmd, 10000u);
+    out = host_files::read(out_file.string());
+    const std::vector<std::uint8_t> code = host_files::read(code_file.string());
+    std::error_code ec;
+    std::filesystem::remove(out_file, ec);
+    std::filesystem::remove(code_file, ec);
+    if (rc != 0) return 0;
+    return code.empty() ? 0 : std::atoi(std::string(code.begin(), code.end()).c_str());
+}
+
+void cdn_parse_index(const std::vector<std::uint8_t> &raw, std::map<std::string, std::string> &out) {
+    std::string line;
+    for (std::size_t i = 0; i <= raw.size(); ++i) {
+        const char ch = i < raw.size() ? (char)raw[i] : '\n';
+        if (ch != '\n') {
+            if (ch != '\r') line.push_back(ch);
+            continue;
+        }
+        const auto t1 = line.find('\t');
+        if (t1 != std::string::npos && t1 > 0) {
+            const auto t2 = line.find('\t', t1 + 1);
+            const std::string name = line.substr(0, t1);
+            bool safe = name.find("..") == std::string::npos;
+            for (char c : name)
+                if (!(std::islower((unsigned char)c) || std::isdigit((unsigned char)c) || c == '_' || c == '.' ||
+                      c == '-'))
+                    safe = false;
+            if (safe) out[name] = line.substr(t1 + 1, t2 == std::string::npos ? std::string::npos : t2 - t1 - 1);
+        }
+        line.clear();
+    }
+}
+
+/* Once per run: the server's list. Unreachable -> the last list it gave (its files are kept), a server
+ * without the route (404) -> nothing replaced. */
+void cdn_load_index_locked() {
+    if (g_cdn_index_done) return;
+    g_cdn_index_done = true;
+    const std::string target = cdn_server_base() + "/cdn/index.txt";
+    const std::string kept = std::string(kCdnKeepDir) + "/index.txt";
+    std::vector<std::uint8_t> raw;
+    const int status = cdn_curl_get(target, raw);
+    if (status == 200) {
+        g_cdn_online = true;
+        cdn_parse_index(raw, g_cdn_index);
+        host_files::write(kept, raw);
+        pvz2_log("[cdn] %s lists %zu file(s) replacing the OBB's", target.c_str(), g_cdn_index.size());
+        for (const auto &kv : g_cdn_index) pvz2_log("[cdn]   %s", kv.first.c_str());
+    } else if (status == 404) {
+        pvz2_log("[cdn] %s: HTTP 404 (server without CDN files) -- the OBB's are used", target.c_str());
+    } else {
+        cdn_parse_index(host_files::read(kept), g_cdn_index);
+        pvz2_log("[cdn] %s unreachable (HTTP %d) -- using the %zu file(s) kept from last time", target.c_str(),
+                 status, g_cdn_index.size());
+    }
+}
+
+}  // namespace
+
+bool cdn_server_file(const std::string &name, std::vector<std::uint8_t> &body, std::string &source) {
+    std::lock_guard<std::mutex> lk(g_cdn_lock);
+    cdn_load_index_locked();
+    const auto it = g_cdn_index.find(name);
+    if (it == g_cdn_index.end()) return false;
+    const std::string file = std::string(kCdnKeepDir) + "/" + name;
+    const std::string ver_file = file + ".sha1";
+    const std::vector<std::uint8_t> ver = host_files::read(ver_file);
+    std::vector<std::uint8_t> kept = host_files::read(file);
+    if (!kept.empty() && std::string(ver.begin(), ver.end()) == it->second) {
+        body = std::move(kept);
+        source = "server CDN file (kept copy " + file + ")";
+        return true;
+    }
+    if (g_cdn_online) {
+        const std::string target = cdn_server_base() + "/cdn/" + name;
+        std::vector<std::uint8_t> got;
+        const int status = cdn_curl_get(target, got);
+        if (status == 200 && !got.empty()) {
+            host_files::write(file, got);
+            host_files::write(ver_file, std::vector<std::uint8_t>(it->second.begin(), it->second.end()));
+            body = std::move(got);
+            source = "server CDN file " + target;
+            return true;
+        }
+        pvz2_log("[cdn] %s: HTTP %d", target.c_str(), status);
+    }
+    if (!kept.empty()) {
+        body = std::move(kept);
+        source = "server CDN file (older kept copy " + file + ")";
+        return true;
+    }
+    return false;
+}
+
 bool joust_live_is_active() {
     return g_live.active.load(std::memory_order_relaxed);
 }

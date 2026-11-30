@@ -212,6 +212,11 @@ std::vector<std::uint8_t> joust_schedule_rton();
  * kept in userdata/joust_schedule_server.rton), else the last copy kept, else joust_schedule_rton().
  * `source` says which. Blocking (it runs curl): call it off the game thread. */
 std::vector<std::uint8_t> joust_schedule_fetch(std::string &source);
+/* A CDN file the owner's server serves in place of the OBB's (`name` = lowercase basename with its version
+ * suffix, e.g. liveconfig.json.6.6): its /cdn/index.txt is read once per run, listed files are downloaded
+ * into userdata/cdn_server/ (kept for when the server cannot be reached). False = not replaced. Blocking
+ * (it runs curl): call it off the game thread. */
+bool cdn_server_file(const std::string &name, std::vector<std::uint8_t> &body, std::string &source);
 /* The Discord name a Battlez name number stands for (numbers from 1000000 up), or false for the game's
  * own names. */
 bool joust_player_name(long long name_id, std::string &out);

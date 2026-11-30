@@ -549,6 +549,50 @@ JOUST_SCHEDULE = joust_schedule_load()
 JOUST_CDN_SCHEDULE_RE = re.compile(r"^/cdn/joust_schedule\.json(\.[0-9]+(\.[0-9]+)*)?$", re.I)
 
 
+# --- CDN files from the NAS -----------------------------------------------------------------------------
+#
+# The game's CDN (pvz2-live.ecs.popcap.com: liveconfig, magento_schedule, lod_config, quests...) is served by
+# the port from each player's own copy of the OBB's files. A file put in <data dir>/cdn/ under the name the
+# game asks for, lowercase and with its version suffix (liveconfig.json.6.6, lootmodifierschedule.json.4.5),
+# replaces that copy for every player: the port reads /cdn/index.txt at start-up and downloads what is listed
+# (RTON or JSON text, both are read by the game). Removing the file gives the OBB's back. joust_schedule is
+# the Battlez calendar above, never a file. Subfolders (e.g. cdn/originales/) are not served.
+
+CDN_DIR = os.path.join(DATA_DIR, "cdn")
+CDN_NAME_RE = re.compile(r"^[a-z0-9_][a-z0-9_.-]{0,127}$")
+CDN_MAX_BYTES = 32 * 1024 * 1024
+CDN_HASHES = {}  # name -> (mtime_ns, size, sha1)
+
+
+def cdn_index():
+    """{name: (size, sha1 hex)} of the files the NAS serves in place of the OBB's."""
+    out = {}
+    try:
+        names = os.listdir(CDN_DIR)
+    except OSError:
+        return out
+    for name in sorted(names):
+        path = os.path.join(CDN_DIR, name)
+        if name != name.lower() or not CDN_NAME_RE.match(name) or name.startswith("joust_schedule.json"):
+            continue
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        if not os.path.isfile(path) or st.st_size <= 0 or st.st_size > CDN_MAX_BYTES:
+            continue
+        cached = CDN_HASHES.get(name)
+        if not cached or cached[0] != st.st_mtime_ns or cached[1] != st.st_size:
+            try:
+                with open(path, "rb") as f:
+                    cached = (st.st_mtime_ns, st.st_size, hashlib.sha1(f.read()).hexdigest())
+            except OSError:
+                continue
+            CDN_HASHES[name] = cached
+        out[name] = (cached[1], cached[2])
+    return out
+
+
 def joust_week(now=None):
     """Index (0-based; tournamentId - 1) of the running tournament: the last one started. Before the first
     it is the first, after the last one ends it stays the last."""
@@ -2080,6 +2124,34 @@ class SaveHandler(BaseHTTPRequestHandler):
             body = JOUST_SCHEDULE.rton
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path.startswith("/cdn/"):
+            # CDN files the owner put on the NAS: index.txt = "<name>\t<sha1>\t<size>" per line, then the files.
+            if not self._check_rate_limit("joust", JOUST_RATE_MAX_REQ):
+                self._send_json(429, {"error": "rate_limit_exceeded"})
+                return
+            name = path[len("/cdn/"):].lower()
+            index = cdn_index()
+            if name == "index.txt":
+                body = "".join("%s\t%s\t%d\n" % (n, h, s) for n, (s, h) in index.items()).encode("ascii")
+                ctype = "text/plain; charset=utf-8"
+            elif name in index:
+                try:
+                    with open(os.path.join(CDN_DIR, name), "rb") as f:
+                        body = f.read()
+                except OSError:
+                    self._send_json(404, {"error": "not_found"})
+                    return
+                ctype = "application/octet-stream"
+            else:
+                self._send_json(404, {"error": "not_found"})
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-cache")
             self.end_headers()
