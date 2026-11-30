@@ -208,6 +208,10 @@ std::vector<std::uint8_t> read_cdn_cached_package(GuestRuntime *rt, const char *
 bool joust_is_game_server_url(const std::string &url);
 std::string joust_local_respond(const std::string &method, const std::string &url, const std::string &body);
 std::vector<std::uint8_t> joust_schedule_rton();
+/* The joust_schedule to serve: the owner's server's calendar (nas_server_url + /cdn/joust_schedule.json.6.6,
+ * kept in userdata/joust_schedule_server.rton), else the last copy kept, else joust_schedule_rton().
+ * `source` says which. Blocking (it runs curl): call it off the game thread. */
+std::vector<std::uint8_t> joust_schedule_fetch(std::string &source);
 /* The Discord name a Battlez name number stands for (numbers from 1000000 up), or false for the game's
  * own names. */
 bool joust_player_name(long long name_id, std::string &out);

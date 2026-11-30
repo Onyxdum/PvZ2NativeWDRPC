@@ -872,6 +872,46 @@ std::vector<std::uint8_t> joust_schedule_rton() {
     return r.b;
 }
 
+std::vector<std::uint8_t> joust_schedule_fetch(std::string &source) {
+    static const char kKeptPath[] = "userdata/joust_schedule_server.rton";
+    const auto looks_valid = [](const std::vector<std::uint8_t> &b) {
+        return b.size() > 16 && b.size() < 16u * 1024 * 1024 && std::memcmp(b.data(), "RTON", 4) == 0 &&
+               std::memcmp(b.data() + b.size() - 4, "DONE", 4) == 0;
+    };
+    const Pvz2CloudConfig *cloud = pvz2_cloud_config();
+    std::string base = (cloud && cloud->nas_server_url[0]) ? cloud->nas_server_url : PVZ2_DEFAULT_NAS_SERVER_URL;
+    while (!base.empty() && base.back() == '/') base.pop_back();
+    const std::string target = base + "/cdn/joust_schedule.json.6.6";
+    const std::filesystem::path dir = std::filesystem::temp_directory_path();
+    static std::atomic<unsigned> s_seq{0};
+    const std::string tag = "pvz2_joust_schedule_" + std::to_string(s_seq.fetch_add(1)) + "_";
+    const std::filesystem::path out_file = dir / (tag + "out.rton");
+    const std::filesystem::path code_file = dir / (tag + "code.txt");
+    const std::string cmd = "curl -sS -m 8 -H \"X-Client-Version: 6.6.1\" -o \"" + out_file.string() +
+                            "\" -w \"%{http_code}\" \"" + target + "\" > \"" + code_file.string() + "\"";
+    const int rc = run_hidden(cmd, 10000u);
+    std::vector<std::uint8_t> out = host_files::read(out_file.string());
+    const std::vector<std::uint8_t> code = host_files::read(code_file.string());
+    std::error_code ec;
+    std::filesystem::remove(out_file, ec);
+    std::filesystem::remove(code_file, ec);
+    const int status = code.empty() ? 0 : std::atoi(std::string(code.begin(), code.end()).c_str());
+    if (rc == 0 && status == 200 && looks_valid(out)) {
+        host_files::write(kKeptPath, out);
+        source = "server calendar " + target;
+        return out;
+    }
+    pvz2_log("[joust] schedule: %s unusable (curl rc=%d, HTTP %d, %zu bytes)", target.c_str(), rc, status,
+             out.size());
+    out = host_files::read(kKeptPath);
+    if (looks_valid(out)) {
+        source = std::string("last server calendar kept in ") + kKeptPath;
+        return out;
+    }
+    source = "generated joust_schedule (weekly)";
+    return joust_schedule_rton();
+}
+
 bool joust_live_is_active() {
     return g_live.active.load(std::memory_order_relaxed);
 }
