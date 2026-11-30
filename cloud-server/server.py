@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 import base64
+import bisect
+import datetime
 import hashlib
 import hmac
 import html
@@ -144,8 +146,8 @@ def discord_user_name(token: str, expected_id: str, fallback_name: str = ""):
 #
 # The game's own Battlez client talks to /joust/v1/<route> (the port forwards it here with the player's
 # Discord token). Players are Discord accounts; the game's playerId is the same on every copy of the port
-# and is ignored. Protocol: CLAUDE.md section 3.E. One tournament per week from Monday 2026-01-05 00:00
-# UTC, the same calendar the port generates for joust_schedule.
+# and is ignored. Protocol: CLAUDE.md section 3.E. The tournament calendar is the server's (see "Battlez
+# calendar" below): the port asks for joust_schedule here and only builds its own weekly copy offline.
 #
 # Names and pictures: the game shows a player's name and avatar from NUMBERS, and zeroes any number out of
 # its own range while reading a response (name ids up to 9980, icons 0..24, icon k = AVATAR_k+1). So:
@@ -157,17 +159,12 @@ def discord_user_name(token: str, expected_id: str, fallback_name: str = ""):
 
 JOUST_FILE = os.path.join(DATA_DIR, "_joust.json")
 JOUST_LOCK = threading.Lock()
-JOUST_SCHEDULE_BASE = 1767571200  # Monday 2026-01-05 00:00 UTC
-JOUST_WEEK = 7 * 24 * 3600
-JOUST_LEVEL_SETS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 22, 27]
 JOUST_NAME_BASE = 9000      # Discord players: 9000..9980 (the game's limit is 9981 names)
 JOUST_NAME_LAST = 9980
 JOUST_ICON_FIRST = 15       # Discord pictures: icons 15..24
 JOUST_ICON_LAST = 24
 JOUST_MAX_REPLAYS = 500
 JOUST_MAX_REPLAY_CHARS = 64 * 1024
-JOUST_CROWNS_WIN = 5   # CrownSet_Normal
-JOUST_CROWNS_LOSS = 1
 JOUST_RATE_MAX_REQ = 600
 JOUST_LIVE_WAIT_SECS = 15.0
 JOUST_LIVE_MAX_QUEUE = 100
@@ -178,15 +175,9 @@ JOUST_MIN_MATCH_SECS = 20.0
 JOUST_LIVE_LOCK = threading.Lock()
 JOUST_LIVE_QUEUE = []   # list of dicts: {did, name, league, seed, ts, event, room_id, side, opp_did}
 JOUST_LIVE_ROOMS = {}   # room_id -> {levelSeed, created, players: {did: {score, score_ts, ready, finished, last_seen, name}}}
-# League rules of Leaderboard_Normal (joust_leaderboards in the OBB); leagues 1..8 = Soil..Jade.
-JOUST_PROMOTION_COUNT = 5
-JOUST_DEMOTION_COUNT = 3
-JOUST_MIN_LEAGUE_FOR_DEMOTION = 4
-JOUST_MIN_PLAYERS_FOR_DEMOTION = 10
+# Leagues 1..8 = Soil..Jade. The rules of each league table are the tournament's LeaderboardDefinitionKey
+# (JOUST_LEADERBOARDS, below).
 JOUST_MAX_LEAGUE = 8
-JOUST_LEAGUE_REWARD_KEYS = ["ftue_rewards_1", "soil_rewards_1", "wood_rewards_1", "brick_rewards_1",
-                            "iron_rewards_1", "silver_rewards_1", "gold_rewards_1", "jade_rewards_1",
-                            "crystal_rewards_1"]
 # PlacementRewards of joust_tournamentrewards (OBB), "none" entries dropped: [Award, AwardParam, Quantity]
 # per place, first place first.
 JOUST_PLACEMENT_REWARDS = {"ftue_rewards_1":[[["tickets","",5]]],"soil_rewards_1":[[["gems","",100],["coins","",4000]],[["gems","",80],["coins","",2500]],[["gems","",60],["coins","",1250]],[["gems","",50],["coins","",500]],[["gems","",40],["coins","",500]],[["gems","",25],["coins","",250]],[["gems","",25],["coins","",250]],[["gems","",20]],[["gems","",20]],[["gems","",10]]],"wood_rewards_1":[[["gems","",125],["coins","",5000]],[["gems","",100],["coins","",2500]],[["gems","",75],["coins","",1250]],[["gems","",62],["coins","",500]],[["gems","",50],["coins","",500]],[["gems","",32],["coins","",250]],[["gems","",32],["coins","",250]],[["gems","",25]],[["gems","",25]],[["gems","",12]]],"brick_rewards_1":[[["gems","",150],["coins","",6000]],[["gems","",120],["coins","",2500]],[["gems","",90],["coins","",1250]],[["gems","",75],["coins","",500]],[["gems","",60],["coins","",500]],[["gems","",38],["coins","",250]],[["gems","",38],["coins","",250]],[["gems","",30]],[["gems","",30]],[["gems","",15]]],"iron_rewards_1":[[["gems","",180],["coins","",7000]],[["gems","",144],["coins","",6000]],[["gems","",108],["coins","",4000]],[["gems","",90],["coins","",3200]],[["gems","",72],["coins","",2800]],[["gems","",45],["coins","",2400]],[["gems","",45],["coins","",2000]],[["gems","",36],["coins","",1600]],[["gems","",36],["coins","",1200]],[["gems","",18]]],"silver_rewards_1":[[["gems","",220],["coins","",8000]],[["gems","",176],["coins","",6000]],[["gems","",132],["coins","",4000]],[["gems","",110],["coins","",3200]],[["gems","",88],["coins","",2800]],[["gems","",55],["coins","",2400]],[["gems","",55],["coins","",2000]],[["gems","",44],["coins","",1600]],[["gems","",44],["coins","",1200]],[["gems","",22]]],"gold_rewards_1":[[["gems","",275],["coins","",9000]],[["gems","",220],["coins","",8000]],[["gems","",165],["coins","",7500]],[["gems","",138],["coins","",6000]],[["gems","",110],["coins","",5000]],[["gems","",68],["coins","",4000]],[["gems","",68],["coins","",3000]],[["gems","",55],["coins","",2500]],[["gems","",55],["coins","",2000]],[["gems","",28]]],"jade_rewards_1":[[["gems","",350],["coins","",10000]],[["gems","",280],["coins","",8000]],[["gems","",210],["coins","",7500]],[["gems","",175],["coins","",6000]],[["gems","",140],["coins","",5000]],[["gems","",88],["coins","",4000]],[["gems","",88],["coins","",3000]],[["gems","",70],["coins","",2500]],[["gems","",70],["coins","",2000]],[["gems","",35]]],"crystal_rewards_1":[[["gems","",450],["coins","",15000]],[["gems","",360],["coins","",12000]],[["gems","",270],["coins","",11250]],[["gems","",225],["coins","",9000]],[["gems","",180],["coins","",7500]],[["gems","",112],["coins","",6000]],[["gems","",112],["coins","",4500]],[["gems","",90],["coins","",3750]],[["gems","",90],["coins","",3000]],[["gems","",45]]]}
@@ -223,13 +214,435 @@ def joust_save():
     os.replace(tmp, JOUST_FILE)
 
 
+# --- Battlez calendar ----------------------------------------------------------------------------------
+#
+# The tournament table lives in <data dir>/_joust_schedule.json; with no file it is JOUST_SCHEDULE_DEFAULT,
+# one tournament per week from Monday 2026-01-05 00:00 UTC with the level sets the 2017-18 schedule used,
+# exactly what the port builds for itself when this server cannot be reached. Format:
+#
+#   {"tournaments": [{"start": "2026-12-07T00:00:00Z", "end": "2026-12-10T00:00:00Z", "levelSet": 5,
+#                     "leaderboard": "Leaderboard_Normal", "crownSet": "CrownSet_High", "note": "..."}, ...],
+#    "repeat": {"start": ..., "length": "7d", "count": 520, "levelSets": [1, 2, ...], "levelSetOffset": 0}}
+#
+# A time is a Unix timestamp or an ISO date ("2026-12-07", "2026-12-07T18:00", UTC unless it says otherwise);
+# a length is seconds or "1w2d12h30m". In a tournament `start` defaults to the end of the one before and
+# `end` can be given as `length`; leaderboard, crownSet, tournamentRewardKeys (9 keys, one per league
+# 0..8) and progressiveRewardKeys (9 keys) default to the normal ones. `repeat` (optional) appends `count`
+# tournaments of `length` each after the listed ones (or from its own `start`), cycling `levelSets`, and
+# takes the same optional keys.
+#
+# Tournament n (1-based: the dashboard's tournamentId) is the n-th of the expanded list, and players keep
+# n - 1 as their `tournament`, so a replacement table must leave every tournament that has started as it
+# was (only the running one's end may move). The game's joust_schedule has StartDates only -- a tournament
+# lasts until the next one starts -- so the table may have no gaps or overlaps either.
+
+JOUST_SCHEDULE_FILE = os.path.join(DATA_DIR, "_joust_schedule.json")
+JOUST_LEVEL_SETS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 22, 27]
+JOUST_KNOWN_LEVEL_SETS = range(1, 28)  # joust_levels: LevelSet1..LevelSet27
+# joust_leaderboards (OBB): PromotionCount, DemotionCount, MinimumLeagueBeforeDemotion,
+# MinimumPlayerCountBeforeDemotion.
+JOUST_LEADERBOARDS = {"Leaderboard_Normal": (5, 3, 4, 10), "Leaderboard_Fast": (3, 3, 3, 10),
+                      "Leaderboard_Playtest": (10, 3, 3, 13)}
+JOUST_CROWN_SETS = {"CrownSet_Normal": (5, 1), "CrownSet_High": (10, 0)}  # (CrownsWinBase, CrownsLoss)
+JOUST_LEAGUE_NAMES = ["ftue", "soil", "wood", "brick", "iron", "silver", "gold", "jade", "crystal"]
+JOUST_DEFAULT_TOURNAMENT_REWARDS = ["%s_rewards_1" % n for n in JOUST_LEAGUE_NAMES]
+JOUST_DEFAULT_PROGRESSIVE_REWARDS = ["%s_win_streak_1" % n for n in JOUST_LEAGUE_NAMES]
+JOUST_KNOWN_PROGRESSIVE_REWARDS = set(JOUST_DEFAULT_PROGRESSIVE_REWARDS) | {
+    "%s_win_streak_%s" % (n, s) for n in JOUST_LEAGUE_NAMES[1:] for s in ("greens", "dandelion")}
+JOUST_SCHEDULE_DEFAULT = {"tournaments": [],
+                          "repeat": {"start": "2026-01-05T00:00:00Z", "length": "7d", "count": 520,
+                                     "levelSets": JOUST_LEVEL_SETS}}
+JOUST_SCHEDULE_MAX = 5000
+JOUST_ENTRY_KEYS = {"start", "end", "length", "levelSet", "leaderboard", "crownSet", "tournamentRewardKeys",
+                    "progressiveRewardKeys", "note"}
+JOUST_REPEAT_KEYS = {"start", "length", "count", "levelSets", "levelSetOffset", "leaderboard", "crownSet",
+                     "tournamentRewardKeys", "progressiveRewardKeys", "note"}
+
+
+def joust_now():
+    return int(time.time())
+
+
+def joust_parse_time(v, what):
+    if isinstance(v, bool):
+        raise ValueError("%s: not a date" % what)
+    if isinstance(v, (int, float)):
+        return int(v)
+    if isinstance(v, str):
+        s = v.strip()
+        if re.fullmatch(r"-?[0-9]+", s):
+            return int(s)
+        s = s.replace(" ", "T")
+        if s.endswith("Z") or s.endswith("z"):
+            s = s[:-1] + "+00:00"
+        try:
+            dt = datetime.datetime.fromisoformat(s)
+        except ValueError:
+            raise ValueError("%s: %r is not a date (use 2026-12-07T18:00:00Z or a Unix timestamp)" % (what, v))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return int(dt.timestamp())
+    raise ValueError("%s: not a date" % what)
+
+
+def joust_parse_length(v, what):
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return int(v)
+    if isinstance(v, str):
+        m = re.fullmatch(r"\s*(?:([0-9]+)\s*w)?\s*(?:([0-9]+)\s*d)?\s*(?:([0-9]+)\s*h)?\s*(?:([0-9]+)\s*m)?\s*",
+                         v.lower())
+        if m and any(m.groups()):
+            w, d, h, mi = (int(x or 0) for x in m.groups())
+            return ((w * 7 + d) * 24 + h) * 3600 + mi * 60
+    raise ValueError("%s: %r is not a length (use seconds or e.g. \"7d\", \"3d12h\")" % (what, v))
+
+
+def joust_utc(ts):
+    return datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def joust_entry_options(src, base, what, errors):
+    """leaderboard / crownSet / reward keys of one tournament (or repeat block), defaults from `base`."""
+    out = {}
+    lb = src.get("leaderboard", base.get("leaderboard", "Leaderboard_Normal"))
+    if lb not in JOUST_LEADERBOARDS:
+        errors.append("%s: unknown leaderboard %r (known: %s)" % (what, lb, ", ".join(JOUST_LEADERBOARDS)))
+    cs = src.get("crownSet", base.get("crownSet", "CrownSet_Normal"))
+    if cs not in JOUST_CROWN_SETS:
+        errors.append("%s: unknown crownSet %r (known: %s)" % (what, cs, ", ".join(JOUST_CROWN_SETS)))
+    tr = src.get("tournamentRewardKeys", base.get("tournamentRewardKeys", JOUST_DEFAULT_TOURNAMENT_REWARDS))
+    if (not isinstance(tr, list) or len(tr) != len(JOUST_LEAGUE_NAMES)
+            or any(k not in JOUST_PLACEMENT_REWARDS for k in tr)):
+        errors.append("%s: tournamentRewardKeys must be %d keys (one per league, ftue..crystal) from: %s"
+                      % (what, len(JOUST_LEAGUE_NAMES), ", ".join(JOUST_PLACEMENT_REWARDS)))
+    pr = src.get("progressiveRewardKeys", base.get("progressiveRewardKeys", JOUST_DEFAULT_PROGRESSIVE_REWARDS))
+    if (not isinstance(pr, list) or len(pr) != len(JOUST_LEAGUE_NAMES)
+            or any(k not in JOUST_KNOWN_PROGRESSIVE_REWARDS for k in pr)):
+        errors.append("%s: progressiveRewardKeys must be %d keys (one per league) from: %s"
+                      % (what, len(JOUST_LEAGUE_NAMES), ", ".join(sorted(JOUST_KNOWN_PROGRESSIVE_REWARDS))))
+    out.update(leaderboard=lb, crownSet=cs, tournamentRewardKeys=list(tr) if isinstance(tr, list) else tr,
+               progressiveRewardKeys=list(pr) if isinstance(pr, list) else pr)
+    note = src.get("note", base.get("note", ""))
+    out["note"] = str(note)[:200]
+    return out
+
+
+def joust_level_set_ok(v):
+    return isinstance(v, int) and not isinstance(v, bool) and v in JOUST_KNOWN_LEVEL_SETS
+
+
+def joust_schedule_expand(table):
+    """(tournaments, errors): the table as a flat list of {start, end, levelSet, leaderboard, crownSet,
+    tournamentRewardKeys, progressiveRewardKeys, note}, oldest first."""
+    errors, out = [], []
+    if not isinstance(table, dict):
+        return [], ["the table must be a JSON object with \"tournaments\" and/or \"repeat\""]
+    extra = set(table) - {"tournaments", "repeat"}
+    if extra:
+        errors.append("unknown keys in the table: %s" % ", ".join(sorted(extra)))
+    entries = table.get("tournaments", [])
+    if not isinstance(entries, list):
+        return [], ["\"tournaments\" must be a list"]
+    prev_end = None
+    for i, e in enumerate(entries):
+        what = "tournaments[%d]" % i
+        if not isinstance(e, dict):
+            errors.append("%s: must be an object" % what)
+            continue
+        extra = set(e) - JOUST_ENTRY_KEYS
+        if extra:
+            errors.append("%s: unknown keys %s" % (what, ", ".join(sorted(extra))))
+        try:
+            if "start" in e:
+                start = joust_parse_time(e["start"], what + ".start")
+            elif prev_end is not None:
+                start = prev_end
+            else:
+                raise ValueError("%s: the first tournament needs a start" % what)
+            if "end" in e and "length" in e:
+                raise ValueError("%s: give end or length, not both" % what)
+            if "end" in e:
+                end = joust_parse_time(e["end"], what + ".end")
+            elif "length" in e:
+                end = start + joust_parse_length(e["length"], what + ".length")
+            else:
+                raise ValueError("%s: needs an end (or a length)" % what)
+        except ValueError as ex:
+            errors.append(str(ex))
+            continue
+        if not joust_level_set_ok(e.get("levelSet")):
+            errors.append("%s: levelSet must be a number 1..27 (joust_levels), got %r" % (what, e.get("levelSet")))
+        t = {"start": start, "end": end, "levelSet": e.get("levelSet")}
+        t.update(joust_entry_options(e, {}, what, errors))
+        out.append(t)
+        prev_end = end
+    rep = table.get("repeat")
+    if rep is not None:
+        what = "repeat"
+        if not isinstance(rep, dict):
+            errors.append("repeat: must be an object")
+        else:
+            extra = set(rep) - JOUST_REPEAT_KEYS
+            if extra:
+                errors.append("repeat: unknown keys %s" % ", ".join(sorted(extra)))
+            try:
+                if "start" in rep:
+                    start = joust_parse_time(rep["start"], "repeat.start")
+                elif prev_end is not None:
+                    start = prev_end
+                else:
+                    raise ValueError("repeat: needs a start when no tournament is listed before it")
+                length = joust_parse_length(rep.get("length", "7d"), "repeat.length")
+                count = rep.get("count", 520)
+                if not isinstance(count, int) or isinstance(count, bool) or not 1 <= count <= JOUST_SCHEDULE_MAX:
+                    raise ValueError("repeat.count must be 1..%d" % JOUST_SCHEDULE_MAX)
+                sets = rep.get("levelSets", JOUST_LEVEL_SETS)
+                if not isinstance(sets, list) or not sets or not all(joust_level_set_ok(s) for s in sets):
+                    raise ValueError("repeat.levelSets must be a non-empty list of numbers 1..27")
+                offset = rep.get("levelSetOffset", 0)
+                if not isinstance(offset, int) or isinstance(offset, bool):
+                    raise ValueError("repeat.levelSetOffset must be a whole number")
+                opts = joust_entry_options(rep, {}, what, errors)
+                if len(out) + count <= JOUST_SCHEDULE_MAX:
+                    for k in range(count):
+                        t = {"start": start + k * length, "end": start + (k + 1) * length,
+                             "levelSet": sets[(k + offset) % len(sets)]}
+                        t.update(opts)
+                        t["tournamentRewardKeys"] = list(opts["tournamentRewardKeys"])
+                        t["progressiveRewardKeys"] = list(opts["progressiveRewardKeys"])
+                        out.append(t)
+            except ValueError as ex:
+                errors.append(str(ex))
+    if not out and not errors:
+        errors.append("the table has no tournaments")
+    if len(out) > JOUST_SCHEDULE_MAX:
+        errors.append("too many tournaments (%d, at most %d)" % (len(out), JOUST_SCHEDULE_MAX))
+    for i, t in enumerate(out):
+        n = i + 1
+        if t["end"] - t["start"] < 3600:
+            errors.append("tournament %d (%s): must last at least an hour" % (n, joust_utc(t["start"])))
+        if not 0 <= t["start"] < 2 ** 31 or not 0 <= t["end"] < 2 ** 31:
+            errors.append("tournament %d: dates must be between 1970 and 2038 (the game keeps them as int32)" % n)
+        if i > 0:
+            prev = out[i - 1]
+            if t["start"] > prev["end"]:
+                errors.append("gap between tournaments %d and %d: %s .. %s (the game has no end dates, a "
+                              "tournament lasts until the next one starts)" % (n - 1, n, joust_utc(prev["end"]),
+                                                                              joust_utc(t["start"])))
+            elif t["start"] < prev["end"]:
+                errors.append("tournaments %d and %d overlap: %d starts %s, before %d ends %s"
+                              % (n - 1, n, n, joust_utc(t["start"]), n - 1, joust_utc(prev["end"])))
+    return out, errors
+
+
+def joust_schedule_frozen_errors(old, new, now):
+    """What a replacement table changes in tournaments that have already started."""
+    errors, warnings = [], []
+    for i, o in enumerate(old):
+        if o["start"] > now:
+            break
+        n = i + 1
+        if i >= len(new):
+            errors.append("tournament %d (%s) has started and must stay in the table" % (n, joust_utc(o["start"])))
+            break
+        t = new[i]
+        for k in ("start", "levelSet", "leaderboard", "crownSet", "tournamentRewardKeys", "progressiveRewardKeys"):
+            if t[k] != o[k]:
+                errors.append("tournament %d has started: its %s cannot change (%r -> %r)" % (n, k, o[k], t[k]))
+        if o["end"] <= now:
+            if t["end"] != o["end"]:
+                errors.append("tournament %d has ended: its end cannot change" % n)
+        elif t["end"] != o["end"]:
+            if t["end"] <= now:
+                warnings.append("the running tournament %d ends NOW (new end %s is past): its results are given "
+                                "on the next Battlez request" % (n, joust_utc(t["end"])))
+            else:
+                warnings.append("the running tournament %d now ends %s (was %s)"
+                                % (n, joust_utc(t["end"]), joust_utc(o["end"])))
+    return errors, warnings
+
+
+def rton_encode_value(v, out):
+    if isinstance(v, bool):
+        out.append(0x01 if v else 0x00)
+    elif isinstance(v, int):
+        out.append(0x20)  # int32, as the port writes StartDate
+        out += struct.pack("<i", v)
+    elif isinstance(v, str):
+        raw = v.encode("utf-8")
+        if len(raw) == len(v):
+            out.append(0x81)  # uncached ASCII: no string-cache bookkeeping
+        else:
+            out.append(0x82)
+            rton_varint(len(v), out)
+        rton_varint(len(raw), out)
+        out += raw
+    elif isinstance(v, list):
+        out += b"\x86\xfd"
+        rton_varint(len(v), out)
+        for x in v:
+            rton_encode_value(x, out)
+        out.append(0xFE)
+    elif isinstance(v, dict):
+        out.append(0x85)
+        rton_encode_fields(v, out)
+    else:
+        raise TypeError("RTON: cannot encode %r" % (v,))
+
+
+def rton_varint(n, out):
+    while n >= 0x80:
+        out.append((n & 0x7F) | 0x80)
+        n >>= 7
+    out.append(n)
+
+
+def rton_encode_fields(d, out):
+    for k, v in d.items():
+        rton_encode_value(str(k), out)
+        rton_encode_value(v, out)
+    out.append(0xFF)
+
+
+def rton_encode(root):
+    """A whole RTON file (the same bytes the port's writer in joust_local.cpp produces)."""
+    out = bytearray(b"RTON\x01\x00\x00\x00")
+    rton_encode_fields(root, out)
+    out += b"DONE"
+    return bytes(out)
+
+
+def joust_schedule_rton(tournaments):
+    defs = [{"CrownRewardKey": t["crownSet"], "LeaderboardDefinitionKey": t["leaderboard"],
+             "LevelSetKey": "LevelSet%d" % t["levelSet"], "ProgressiveRewardKeys": t["progressiveRewardKeys"],
+             "StartDate": t["start"], "TournamentRewardKeys": t["tournamentRewardKeys"]} for t in tournaments]
+    return rton_encode({"objects": [{"aliases": ["JoustSchedule"], "objclass": "JoustSchedule",
+                                     "objdata": {"TournamentDefinitions": defs}}], "version": 1})
+
+
+class JoustSchedule:
+    def __init__(self, table, tournaments, is_default):
+        self.table, self.tournaments, self.is_default = table, tournaments, is_default
+        self.starts = [t["start"] for t in tournaments]
+        self.rton = joust_schedule_rton(tournaments)
+
+
+def joust_schedule_load():
+    table, is_default = JOUST_SCHEDULE_DEFAULT, True
+    if os.path.isfile(JOUST_SCHEDULE_FILE):
+        try:
+            with open(JOUST_SCHEDULE_FILE, "r", encoding="utf-8") as f:
+                table, is_default = json.load(f), False
+        except Exception as ex:
+            print("[joust] %s unreadable (%s) -- using the default weekly calendar" % (JOUST_SCHEDULE_FILE, ex))
+            table, is_default = JOUST_SCHEDULE_DEFAULT, True
+    tournaments, errors = joust_schedule_expand(table)
+    if errors and not is_default:
+        print("[joust] %s is invalid -- using the default weekly calendar: %s"
+              % (JOUST_SCHEDULE_FILE, "; ".join(errors[:5])))
+        table, is_default = JOUST_SCHEDULE_DEFAULT, True
+        tournaments, errors = joust_schedule_expand(table)
+    return JoustSchedule(table, tournaments, is_default)
+
+
+JOUST_SCHEDULE = joust_schedule_load()
+JOUST_CDN_SCHEDULE_RE = re.compile(r"^/cdn/joust_schedule\.json(\.[0-9]+(\.[0-9]+)*)?$", re.I)
+
+
 def joust_week(now=None):
-    now = int(now if now is not None else time.time())
-    return max(0, (now - JOUST_SCHEDULE_BASE) // JOUST_WEEK)
+    """Index (0-based; tournamentId - 1) of the running tournament: the last one started. Before the first
+    it is the first, after the last one ends it stays the last."""
+    now = joust_now() if now is None else int(now)
+    s = JOUST_SCHEDULE
+    return min(max(0, bisect.bisect_right(s.starts, now) - 1), len(s.tournaments) - 1)
+
+
+def joust_tournament(week):
+    s = JOUST_SCHEDULE.tournaments
+    return s[min(max(0, week), len(s) - 1)]
 
 
 def joust_level_seed(week):
-    return "Joust%d" % JOUST_LEVEL_SETS[week % len(JOUST_LEVEL_SETS)]
+    return "Joust%d" % joust_tournament(week)["levelSet"]
+
+
+def joust_schedule_view(s, everything=False, now=None):
+    """The table for the admin: as stored, and expanded (around the running tournament unless `everything`)."""
+    now = joust_now() if now is None else now
+    cur = min(max(0, bisect.bisect_right(s.starts, now) - 1), len(s.tournaments) - 1)
+    lo, hi = (0, len(s.tournaments)) if everything else (max(0, cur - 3), min(len(s.tournaments), cur + 21))
+    rows = []
+    for i in range(lo, hi):
+        t = s.tournaments[i]
+        state = "ended" if t["end"] <= now else ("running" if t["start"] <= now else "upcoming")
+        rows.append({"id": i + 1, "state": state, "start": joust_utc(t["start"]), "end": joust_utc(t["end"]),
+                     "days": round((t["end"] - t["start"]) / 86400, 2), "levelSet": t["levelSet"],
+                     "leaderboard": t["leaderboard"], "crownSet": t["crownSet"],
+                     "tournamentRewardKeys": t["tournamentRewardKeys"],
+                     "progressiveRewardKeys": t["progressiveRewardKeys"], "note": t["note"]})
+    last = s.tournaments[-1]
+    return {"isDefault": s.is_default, "now": joust_utc(now), "current": cur + 1, "count": len(s.tournaments),
+            "lastEnds": joust_utc(last["end"]), "table": s.table, "tournaments": rows}
+
+
+def joust_schedule_replace(table, dry_run=False):
+    """(status, payload): validates `table` and, unless `dry_run`, makes it the calendar. Call under JOUST_LOCK."""
+    global JOUST_SCHEDULE
+    now = joust_now()
+    use_default = isinstance(table, dict) and table.get("useDefault") is True and len(table) == 1
+    if use_default:
+        table = JOUST_SCHEDULE_DEFAULT
+    elif isinstance(table, dict) and table.get("keepStarted") is True:
+        # Shorthand: the tournaments that have started (the running one included, its end moved to
+        # `currentEnd` if given) stay as they are, and the posted ones follow them.
+        started = []
+        for t in JOUST_SCHEDULE.tournaments:
+            if t["start"] > now:
+                break
+            started.append({"start": joust_utc(t["start"]), "end": joust_utc(t["end"]), "levelSet": t["levelSet"],
+                            "leaderboard": t["leaderboard"], "crownSet": t["crownSet"],
+                            "tournamentRewardKeys": list(t["tournamentRewardKeys"]),
+                            "progressiveRewardKeys": list(t["progressiveRewardKeys"]), "note": t["note"]})
+        rest = {k: v for k, v in table.items() if k not in ("keepStarted", "currentEnd")}
+        if "currentEnd" in table and started:
+            started[-1]["end"] = table["currentEnd"]
+        new_table = {"tournaments": started + list(rest.get("tournaments") or [])}
+        if "repeat" in rest:
+            new_table["repeat"] = rest["repeat"]
+        for k in rest:
+            if k not in ("tournaments", "repeat"):
+                new_table[k] = rest[k]  # reported as unknown by the validation
+        table = new_table
+    tournaments, errors = joust_schedule_expand(table)
+    warnings = []
+    if not errors:
+        frozen, warnings = joust_schedule_frozen_errors(JOUST_SCHEDULE.tournaments, tournaments, now)
+        errors += frozen
+    if not errors and tournaments[-1]["end"] < now + 30 * 86400:
+        warnings.append("the last tournament ends %s: after that Battlez stays on it with 0 time left"
+                        % joust_utc(tournaments[-1]["end"]))
+    if errors:
+        return 400, {"ok": False, "errors": errors[:50], "warnings": warnings}
+    new = JoustSchedule(table, tournaments, use_default)
+    if dry_run:
+        return 200, {"ok": True, "saved": False, "warnings": warnings} | joust_schedule_view(new, now=now)
+    # Players of tournaments that end with this change are closed under the calendar they played in.
+    joust_close_finished_weeks()
+    if os.path.isfile(JOUST_SCHEDULE_FILE):
+        shutil.copyfile(JOUST_SCHEDULE_FILE, JOUST_SCHEDULE_FILE + ".bak-%s"
+                        % time.strftime("%Y%m%d-%H%M%S", time.gmtime()))
+    if use_default:
+        if os.path.isfile(JOUST_SCHEDULE_FILE):
+            os.remove(JOUST_SCHEDULE_FILE)
+    else:
+        tmp = JOUST_SCHEDULE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(table, f, indent=1)
+        os.replace(tmp, JOUST_SCHEDULE_FILE)
+    JOUST_SCHEDULE = new
+    joust_close_finished_weeks()
+    joust_save()
+    return 200, {"ok": True, "saved": True, "warnings": warnings} | joust_schedule_view(new, now=now)
 
 
 def joust_player(discord_id, name):
@@ -299,7 +712,7 @@ def joust_dashboard(discord_id, p, people):
         if did == discord_id:
             position = i  # the game reads it as a 0-based row index
         board.append({"name": q["nameId"], "icon": people.icon(q), "crowns": q.get("crowns", 0)})
-    end_left = JOUST_SCHEDULE_BASE + (week + 1) * JOUST_WEEK - int(time.time())
+    end_left = joust_tournament(week)["end"] - joust_now()  # the game wants SECONDS LEFT
     return {"tournament": {"tournamentId": week + 1, "endTime": max(0, end_left)},
             "position": position, "state": state, "leaderboard": board}
 
@@ -422,7 +835,8 @@ def joust_live_sync(discord_id, body):
 def joust_match(discord_id, p, people, live_pair=None):
     """An opponent: a live matched player if `live_pair` is set, else a replay on this week's level, else AI."""
     people.icon(p)
-    seed = joust_level_seed(joust_week())
+    week = joust_week()
+    seed = joust_level_seed(week)
     if live_pair and live_pair[0]:
         room_id, side, opp_did = live_pair
         match_id = "%s:%s" % (room_id, side)
@@ -430,7 +844,7 @@ def joust_match(discord_id, p, people, live_pair=None):
         opp = {"opponentId": opp_did, "name": q.get("nameId", 0), "icon": people.icon(q),
                "league": q.get("league", p["league"]), "levelSeed": seed, "score": 0, "replay": ""}
         JOUST["matches"][match_id] = {"player": discord_id, "opponentId": opp_did, "levelSeed": seed,
-                                      "liveRoom": room_id, "ts": int(time.time())}
+                                      "liveRoom": room_id, "tournament": week, "ts": int(time.time())}
         return {"matchId": match_id, "live": True, "rivalName": q.get("name", ""), "opponents": [opp]}
     # A match left at once scores 0 and replays nothing: never an opponent.
     pool = [r for r in JOUST["replays"]
@@ -449,7 +863,7 @@ def joust_match(discord_id, p, people, live_pair=None):
                "icon": random.randint(0, JOUST_ICON_FIRST - 1), "league": p["league"], "levelSeed": seed,
                "score": 0, "replay": ""}
     JOUST["matches"][match_id] = {"player": discord_id, "opponentId": opp["opponentId"], "levelSeed": seed,
-                                  "ts": int(time.time())}
+                                  "tournament": week, "ts": int(time.time())}
     # Forget matches nobody finished after a day.
     cutoff = time.time() - 86400
     for mid in [m for m, v in JOUST["matches"].items() if v.get("ts", 0) < cutoff]:
@@ -503,7 +917,11 @@ def joust_complete(discord_id, p, body, people):
     if elapsed < JOUST_MIN_MATCH_SECS:
         match["done"] = True
         return 200, {"grantedRewards": {"crowns": 0}, "state": joust_state(p, people)}
-    granted = JOUST_CROWNS_WIN if win else JOUST_CROWNS_LOSS
+    # The crown set of the tournament the match was played in (matches made before the calendar existed
+    # have none: the running one).
+    crowns_win, crowns_loss = JOUST_CROWN_SETS.get(
+        joust_tournament(match.get("tournament", joust_week()))["crownSet"], JOUST_CROWN_SETS["CrownSet_Normal"])
+    granted = crowns_win if win else crowns_loss
     p["crowns"] += granted
     if win:
         p["totalWins"] += 1
@@ -534,6 +952,10 @@ def joust_close_week(week, apply=True):
     place in their league -- the last rewarded place's reward below it, so nobody goes empty-handed -- and,
     with `apply`, moves league (Leaderboard_Normal). The result waits in `pendingResults` until the player's
     next dashboard. `apply=False` is the admin preview: results of the running week, leagues untouched."""
+    tour = joust_tournament(week)
+    promotion, demotion, min_league_demotion, min_players_demotion = JOUST_LEADERBOARDS.get(
+        tour["leaderboard"], JOUST_LEADERBOARDS["Leaderboard_Normal"])
+    reward_keys = tour["tournamentRewardKeys"]
     leagues = {}
     for did, q in JOUST["players"].items():
         if q.get("tournament") == week and q.get("crowns", 0) > 0:
@@ -541,13 +963,13 @@ def joust_close_week(week, apply=True):
     for league, rows in leagues.items():
         rows.sort(key=lambda q: (-q.get("crowns", 0), q.get("nameId", 0)))
         n = len(rows)
-        table = JOUST_PLACEMENT_REWARDS.get(JOUST_LEAGUE_REWARD_KEYS[min(league, len(JOUST_LEAGUE_REWARD_KEYS) - 1)], [])
+        table = JOUST_PLACEMENT_REWARDS.get(reward_keys[min(max(league, 0), len(reward_keys) - 1)], [])
         for i, q in enumerate(rows):
             new = league
-            if i < JOUST_PROMOTION_COUNT and league < JOUST_MAX_LEAGUE:
+            if i < promotion and league < JOUST_MAX_LEAGUE:
                 new = league + 1
-            elif (n >= JOUST_MIN_PLAYERS_FOR_DEMOTION and league >= JOUST_MIN_LEAGUE_FOR_DEMOTION
-                  and i >= n - JOUST_DEMOTION_COUNT):
+            elif (n >= min_players_demotion and league >= min_league_demotion
+                  and i >= n - demotion):
                 new = league - 1
             award = table[min(i, len(table) - 1)] if table else []
             q["pendingResults"] = {"newLeague": new, "previousLeague": league, "place": i + 1,
@@ -624,13 +1046,14 @@ def joust_global_html():
         r["position"], html.escape(r["name"]), r["league"], r["crowns"], r["totalWins"])
         for r in joust_global_table())
     week = joust_week()
+    tour = joust_tournament(week)
     return ("<!doctype html><meta charset='utf-8'><meta name='viewport' content='width=device-width'>"
             "<title>Battlez</title><style>body{font-family:sans-serif;max-width:720px;margin:2em auto;"
             "padding:0 16px}table{border-collapse:collapse;width:100%%}td,th{padding:6px 8px;"
             "border-bottom:1px solid #ccc;text-align:left}</style>"
-            "<h1>Battlez &ndash; tabla global</h1><p>Torneo %d (nivel %s)</p>"
+            "<h1>Battlez &ndash; tabla global</h1><p>Torneo %d (nivel %s), termina el %s UTC</p>"
             "<table><tr><th>#</th><th>Jugador</th><th>Liga</th><th>Coronas</th><th>Victorias</th></tr>%s"
-            "</table>" % (week + 1, joust_level_seed(week), rows or "<tr><td colspan=5>Nadie ha jugado todav&iacute;a</td></tr>"))
+            "</table>" % (week + 1, joust_level_seed(week), joust_utc(tour["end"]).replace("T", " ")[:16], rows or "<tr><td colspan=5>Nadie ha jugado todav&iacute;a</td></tr>"))
 
 
 INVITE_DOWNLOAD_URL = "https://github.com/Onyxdum/PvZ2NativeWDRPC/releases/latest"
@@ -1528,9 +1951,48 @@ class SaveHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _query(self):
+        return urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
+
+    def _admin_ok(self):
+        """The admin routes need the key in <data dir>/_admin_key (?key= or X-Admin-Key; no file = disabled).
+        Answers the request itself when the key is wrong."""
+        if not self._check_rate_limit("joust", JOUST_RATE_MAX_REQ):
+            self._send_json(429, {"error": "rate_limit_exceeded"})
+            return False
+        key = self.headers.get("X-Admin-Key", "").strip() or self._query().get("key", [""])[0]
+        try:
+            with open(os.path.join(DATA_DIR, "_admin_key"), "r", encoding="utf-8") as f:
+                expected = f.read().strip()
+        except OSError:
+            expected = ""
+        if len(expected) < 16 or not secrets.compare_digest(key, expected):
+            self._send_json(403, {"error": "forbidden"})
+            return False
+        return True
+
     def do_POST(self):
         if self.path.startswith("/joust/v1/"):
             self._joust("POST")
+            return
+        if self.path.split("?", 1)[0].rstrip("/") == "/joust/admin/schedule":
+            # Admin: replaces the Battlez calendar (body = the table; {"useDefault": true} = back to the
+            # weekly default; "keepStarted": true = keep what has started and append the posted tournaments).
+            # ?dryRun=1 only validates. Answers 400 with "errors" for a table it refuses.
+            if not self._admin_ok():
+                return
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            if length <= 0 or length > 2 * 1024 * 1024:
+                self._send_json(413, {"error": "invalid_payload_size"})
+                return
+            try:
+                table = json.loads(self.rfile.read(length).decode("utf-8"))
+            except Exception as ex:
+                self._send_json(400, {"ok": False, "errors": ["invalid JSON: %s" % ex]})
+                return
+            with JOUST_LOCK:
+                code, out = joust_schedule_replace(table, dry_run=self._query().get("dryRun", [""])[0] == "1")
+            self._send_json(code, out)
             return
         if self.path.startswith("/friends/v1/"):
             self._friends("POST")
@@ -1592,17 +2054,7 @@ class SaveHandler(BaseHTTPRequestHandler):
             # Admin: everyone in this week's tournament gets the results screen of the current standings on
             # their next dashboard, leagues untouched -- to see the tournament end without waiting a week.
             # Needs the key in <data dir>/_admin_key (no file = disabled).
-            if not self._check_rate_limit("joust", JOUST_RATE_MAX_REQ):
-                self._send_json(429, {"error": "rate_limit_exceeded"})
-                return
-            key = urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "").get("key", [""])[0]
-            try:
-                with open(os.path.join(DATA_DIR, "_admin_key"), "r", encoding="utf-8") as f:
-                    expected = f.read().strip()
-            except OSError:
-                expected = ""
-            if len(expected) < 16 or not secrets.compare_digest(key, expected):
-                self._send_json(403, {"error": "forbidden"})
+            if not self._admin_ok():
                 return
             with JOUST_LOCK:
                 joust_close_week(joust_week(), apply=False)
@@ -1611,11 +2063,35 @@ class SaveHandler(BaseHTTPRequestHandler):
                 joust_save()
             self._send_json(200, {"ok": True, "pending": pending})
             return
+        if path == "/joust/admin/schedule":
+            # Admin: the Battlez calendar, as stored and expanded (?all=1: every tournament, else the running
+            # one with 3 before and 20 after). Replaced with a POST to the same route.
+            if not self._admin_ok():
+                return
+            with JOUST_LOCK:
+                view = joust_schedule_view(JOUST_SCHEDULE, everything=self._query().get("all", [""])[0] == "1")
+            self._send_json(200, {"ok": True} | view)
+            return
+        if JOUST_CDN_SCHEDULE_RE.match(path):
+            # The CDN file joust_schedule (RTON) built from the calendar; public, like the CDN it stands for.
+            if not self._check_rate_limit("joust", JOUST_RATE_MAX_REQ):
+                self._send_json(429, {"error": "rate_limit_exceeded"})
+                return
+            body = JOUST_SCHEDULE.rton
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if path in ("/battlez", "/battlez.json"):
             if not self._check_rate_limit("joust", JOUST_RATE_MAX_REQ):
                 self._send_json(429, {"error": "rate_limit_exceeded"})
             elif path.endswith(".json"):
-                self._send_json(200, {"tournament": joust_week() + 1, "table": joust_global_table()})
+                week = joust_week()
+                self._send_json(200, {"tournament": week + 1, "endsAt": joust_utc(joust_tournament(week)["end"]),
+                                      "table": joust_global_table()})
             else:
                 self._send_html(joust_global_html())
             return

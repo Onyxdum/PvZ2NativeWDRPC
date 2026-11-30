@@ -644,9 +644,20 @@ void start(DexCall &d) {
     } else if (is_get && !tx.url.empty() &&
                ascii_lower_copy(strip_cdn_version_suffix(basename_of(url_rel_path(tx.url)))) ==
                    "joust_schedule.json") {
-        /* The OBB's schedule ends in 2018 -- serve a generated one with current dates. */
-        const std::vector<std::uint8_t> body = joust_schedule_rton();
-        if (serve_local(d, tx, "generated joust_schedule", body)) {
+        /* The OBB's schedule ends in 2018. The Battlez calendar is the owner's server's (any tournament
+         * lengths); it is asked on a worker thread and handed to the engine between frames, like a Battlez
+         * request. Unreachable -> the last copy it sent, else a generated weekly one. */
+        if (tx.native != 0) {
+            const std::uint32_t thiz = d.thiz;
+            const TxInfo t = tx;
+            std::thread([thiz, t]() {
+                std::string source;
+                const std::vector<std::uint8_t> body = joust_schedule_fetch(source);
+                pvz2_log("[http] serving %s %s -> %s (%zu bytes)", t.method.empty() ? "?" : t.method.c_str(),
+                         t.url.c_str(), source.c_str(), body.size());
+                std::lock_guard<std::mutex> lk(g_lock);
+                g_joust_done.push_back({thiz, t.native, 200, std::string(body.begin(), body.end())});
+            }).detach();
             d.ret(0);
             return;
         }
