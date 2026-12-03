@@ -75,6 +75,7 @@ struct TxInfo {
     int response_length = 0;
     std::string body;    /* SetRequestBody */
     std::string headers; /* SetRequestHeader, "k: v; " -- logged for Battlez only */
+    std::string content_type; /* answered to GetResponseHeader("Content-Type") (Draper pictures) */
 };
 
 std::mutex g_lock;
@@ -620,6 +621,43 @@ void start(DexCall &d) {
         return;
     }
 
+    /* Draper (EA's marketing server, gone): the main menu carousel (menu_carousel, "persistent-ads") and its
+     * friends are answered by the owner's server under /draper/..., and the pictures it points at (on that
+     * server) are fetched the same way. Worker thread, delivered between frames like Battlez. */
+    {
+        const std::string base = nas_base_url();
+        const auto dp = tx.url.find("://draper.popcap.com/");
+        const bool to_nas = !base.empty() && tx.url.rfind(base + "/", 0) == 0;
+        if (tx.native != 0 && (dp != std::string::npos || to_nas)) {
+            const std::string target =
+                dp != std::string::npos ? base + "/draper/" + tx.url.substr(dp + std::strlen("://draper.popcap.com/"))
+                                        : tx.url;
+            const std::uint32_t thiz = d.thiz;
+            const TxInfo t = tx;
+            std::thread([thiz, t, target]() {
+                std::string out;
+                int status = nas_forward(t.method.empty() ? "GET" : t.method, target, t.body, out);
+                pvz2_log("[draper] %s %s -> %s: HTTP %d (%zu bytes)", t.method.empty() ? "GET" : t.method.c_str(),
+                         t.url.c_str(), target.c_str(), status, out.size());
+                if (!t.body.empty()) pvz2_log("[draper]   request body: %.800s", t.body.c_str());
+                if (status > 0 && out.size() < 4096 && (out.empty() || out[0] == '{' || out[0] == '['))
+                    pvz2_log("[draper]   response: %s", out.c_str());
+                if (status < 200 || status >= 300) status = 0; /* -> HttpTransactionError, as before */
+                /* The carousel downloader reads the picture's type from the response header. */
+                const char *type = "";
+                if (out.size() > 8 && (unsigned char)out[0] == 0x89 && out.compare(1, 3, "PNG") == 0) type = "image/png";
+                else if (out.size() > 3 && (unsigned char)out[0] == 0xFF && (unsigned char)out[1] == 0xD8) type = "image/jpeg";
+                else if (!out.empty() && (out[0] == '{' || out[0] == '[')) type = "application/json";
+                std::lock_guard<std::mutex> lk(g_lock);
+                auto it = g_tx.find(thiz);
+                if (it != g_tx.end() && it->second.native == t.native) it->second.content_type = type;
+                g_joust_done.push_back({thiz, t.native, status, std::move(out)});
+            }).detach();
+            d.ret(0);
+            return;
+        }
+    }
+
     /* forceupdateconfig: EA's live copy (still online) asks for 6.7.1 to play Battlez, and the game then
      * shows "update available" instead of Battlez. Every version this port runs is the newest it can be,
      * so the minimums are always 0.0.0, whatever use_cdn says. */
@@ -770,7 +808,14 @@ void get_human_readable_url(DexCall &d) {
     d.ret_string(tx.url);
 }
 
-/* empty-string GetResponseHeader -- headers are optional for these RTON bodies. */
+/* String GetResponseHeader(String): only Content-Type is known (Draper pictures); "" for anything else --
+ * headers are optional for the RTON bodies. */
+void get_response_header(DexCall &d) {
+    std::string name = d.string_arg(0);
+    for (char &ch : name) ch = (char)std::tolower((unsigned char)ch);
+    const TxInfo tx = tx_copy(d.thiz);
+    d.ret_string(name == "content-type" ? tx.content_type : std::string());
+}
 
 /* --- AndroidHttpProxy ------------------------------------------------------
  *
@@ -916,7 +961,7 @@ void register_android_http(HookTable &t) {
     t.add(kClass, "GetStatusCode", get_status_code);
     t.add(kClass, "GetResponseLength", get_response_length);
     t.add(kClass, "GetStatusLine", get_status_line);
-    t.add(kClass, "GetResponseHeader", hook_empty_string);
+    t.add(kClass, "GetResponseHeader", get_response_header);
     t.add(kClass, "GetHumanReadableUrl", get_human_readable_url);
 }
 

@@ -1595,7 +1595,7 @@ void run_auth_server_thread() {
     g_auth_running = false;
 }
 
-/* --- NAS (ZimaOS Default Server) & Private HTTP Server -------------------- */
+/* --- Default server (ZimaOS) & Private HTTP Server -------------------- */
 
 std::string build_http_save_endpoint(const std::string &base_url) {
     std::string base = trim(base_url);

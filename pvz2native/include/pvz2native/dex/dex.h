@@ -217,9 +217,16 @@ std::vector<std::uint8_t> joust_schedule_fetch(std::string &source);
  * into userdata/cdn_server/ (kept for when the server cannot be reached). False = not replaced. Blocking
  * (it runs curl): call it off the game thread. */
 bool cdn_server_file(const std::string &name, std::vector<std::uint8_t> &body, std::string &source);
+/* The owner's server base URL (cloud config nas_server_url, no trailing slash), and one plain request to it
+ * with curl (no Discord headers): the HTTP status (0 = no answer) and the body. Blocking. */
+std::string nas_base_url();
+int nas_forward(const std::string &method, const std::string &target, const std::string &body, std::string &out);
 /* The Discord name a Battlez name number stands for (numbers from 1000000 up), or false for the game's
  * own names. */
 bool joust_player_name(long long name_id, std::string &out);
+/* The plant the running Battlez tournament forces (from the owner's server, "forcedPlant" in dashboard and
+ * match answers); "" = each level keeps its own. */
+std::string joust_forced_plant();
 
 /* One Battlez request sent to the owner's server (cloud config nas_server_url + /joust/v1/..., with the
  * linked Discord account), or answered by joust_local_respond when the server cannot be reached or has

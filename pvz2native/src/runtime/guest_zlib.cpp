@@ -1,5 +1,7 @@
 #include <pvz2native/runtime/guest_zlib.h>
 
+#include <pvz2native/gfx/menu_banner.h>
+
 #include <cstring>
 
 #include <zlib.h>
@@ -109,7 +111,11 @@ int GuestZlib::inflate_run(uint8_t *mem, uint32_t mem_size, uint32_t strm, int f
     auto it = inflaters_.find(strm);
     if (it == inflaters_.end()) return Z_STREAM_ERROR;
     if (!load_windows(it->second->z, mem, mem_size, strm)) return Z_STREAM_ERROR;
+    Bytef *const out_before = it->second->z.next_out;
     int rc = inflate(&it->second->z, flush);
+    /* The main menu banner's text lives in a strings file that arrives through here. */
+    if (it->second->z.next_out > out_before)
+        menu_banner::patch_inflated(out_before, (std::size_t)(it->second->z.next_out - out_before));
     store_windows(it->second->z, mem, strm);
     return rc;
 }

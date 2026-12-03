@@ -16,19 +16,19 @@ enum Pvz2CloudProvider {
     PVZ2_CLOUD_PROVIDER_COUNT = 4
 };
 
-/* Default hosted NAS endpoint ("yo invito" ZimaOS server via Cloudflare Tunnel). */
+/* Default hosted server endpoint ("yo invito" ZimaOS server via Cloudflare Tunnel). */
 #define PVZ2_DEFAULT_NAS_SERVER_URL "https://pvz2.onyxdum.eu"
 
 typedef struct Pvz2CloudConfig {
     int provider;
     int auto_sync;
 
-    /* Built-in ZimaOS NAS server URL (used when provider == PVZ2_CLOUD_NAS) */
+    /* Built-in ZimaOS server URL (used when provider == PVZ2_CLOUD_NAS) */
     char nas_server_url[512];
     /* Custom private server URL (used when provider == PVZ2_CLOUD_SERVER) */
     char server_url[512];
 
-    /* Authenticated Discord account for NAS / Private Server saves (top button) */
+    /* Authenticated Discord account for server / Private Server saves (top button) */
     char auth_discord_id[64];
     char auth_discord_name[128];
     char auth_discord_token[256];

@@ -30,6 +30,7 @@
 #include <pvz2native/diagnostics/verbose.h>
 #include <pvz2native/engine/engine.h>
 #include <pvz2native/gfx/joust_avatars.h>
+#include <pvz2native/gfx/menu_banner.h>
 #include <pvz2native/quest_fix.h>
 #include <pvz2native/game/patches.h>
 #include <pvz2native/game/symbols.h>
@@ -160,6 +161,7 @@ extern "C" pvz2_session_t *pvz2_session_start(const char *so_path) {
 
     engine::boot_native_library(&s->img, &s->rt);
     engine::run_eaframework_startup(&s->img, &s->rt);
+    pvz2native::menu_banner::start(); /* banner text must be known before the strings files load */
     engine::run_game_app_initialize(&s->img, &s->rt);
     engine::run_application_launch(&s->img, &s->rt);
     engine::run_surface_lifecycle(&s->img, &s->rt);
@@ -219,6 +221,7 @@ extern "C" int pvz2_session_frame(pvz2_session_t *s) {
     friends_tick_live_gifts(&s->img);
     /* Discord pictures that finished downloading go into the Battlez avatar atlas (GL thread). */
     pvz2native::joust_avatars::tick_gl();
+    pvz2native::menu_banner::tick_gl();
 
     engine::draw_frame(&s->img, &s->rt, s->frames_run);
     ++s->frames_run;

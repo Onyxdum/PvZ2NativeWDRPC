@@ -186,4 +186,54 @@ std::vector<std::uint8_t> level_with_mods(const std::vector<std::uint8_t> &level
     return rton_apply_edits(level, std::move(edits));
 }
 
+std::vector<std::uint8_t> level_with_forced_plant(const std::vector<std::uint8_t> &level, const std::string &plant_type) {
+    if (plant_type.empty() || plant_type.size() > 64) return {};
+    RtonNode root;
+    if (!rton_parse(level, root)) return {};
+    const RtonNode *objects = root.get("objects");
+    if (objects == nullptr || objects->kind != RtonNode::Arr) return {};
+    const RtonNode *presets = nullptr;
+    for (const RtonNode &obj : objects->a) {
+        const RtonNode *cls = obj.get("objclass");
+        const RtonNode *data = obj.get("objdata");
+        if (cls == nullptr || cls->kind != RtonNode::Str || cls->s != "SeedBankProperties" || data == nullptr) continue;
+        presets = data->get("PresetPlantList");
+        break;
+    }
+    if (presets == nullptr || presets->kind != RtonNode::Arr) return {};
+
+    std::vector<RtonEdit> edits;
+    if (presets->a.empty()) {
+        /* {"Level": -1, "PlantType": <plant>}: -1 = the player's own level of that plant. */
+        std::vector<std::uint8_t> obj{0x85};
+        put_str(obj, "Level");
+        const std::vector<std::uint8_t> minus_one = rton_encode_int(0x20, 0xFFFFFFFFull);
+        obj.insert(obj.end(), minus_one.begin(), minus_one.end());
+        put_str(obj, "PlantType");
+        put_str(obj, plant_type);
+        obj.push_back(0xFF);
+        append_to_array(edits, *presets, 1, std::move(obj));
+    } else {
+        for (const RtonNode &entry : presets->a) {
+            const RtonNode *pt = entry.get("PlantType");
+            if (pt == nullptr || pt->kind != RtonNode::Str || pt->s == plant_type) continue;
+            /* Same string form as the original, so the file's string cache keeps its numbering: a cache
+             * definition (0x90 / 0x92) stays one; a plain string or a reference (0x91 / 0x93) becomes plain. */
+            const std::uint8_t tag = level[pt->begin];
+            std::vector<std::uint8_t> v;
+            if (tag == 0x90 || tag == 0x92) {
+                v.push_back(tag);
+                if (tag == 0x92) put_varint(v, plant_type.size());
+                put_varint(v, plant_type.size());
+                v.insert(v.end(), plant_type.begin(), plant_type.end());
+            } else {
+                put_str(v, plant_type);
+            }
+            edits.push_back({pt->begin, pt->end, std::move(v)});
+        }
+    }
+    if (edits.empty()) return {};
+    return rton_apply_edits(level, std::move(edits));
+}
+
 }  // namespace pvz2native
