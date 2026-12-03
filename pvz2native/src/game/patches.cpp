@@ -40,29 +40,143 @@ namespace {
 struct SoundRumble {
     const char *part;
     float low, high;
-    unsigned ms;
+    unsigned ms;         /* 0 = the sound matches but must not rumble (keeps a later, wider entry off it) */
     bool any_time;
+    unsigned cooldown_ms = 0; /* plants that fire often: at most one rumble per this long */
 };
+/* Matched in order against the Wwise event name (first hit wins), so the specific names come before the
+ * wide ones ("Explo"). The names are the ones the game plays: libPVZ2.so and the OBB's property sheets of
+ * both versions (4.5.2 has fewer plants; their entries just never match there). Strong for explosions and
+ * instant kills, medium for heavy hits and plant food, light and rate-limited for ordinary attacks. */
 constexpr SoundRumble kSoundRumbles[] = {
+    /* Names that only look like a wider entry below ("_Win", "Explo"): Winter Melon is a plant, wings, winks
+     * and windups are not wins, the Explorer zombie's torch is no explosion. */
+    {"WinterMelon_Nitro", 0.75f, 0.60f, 450, false},
+    {"WinterMelon_Impact", 0.35f, 0.25f, 120, false, 350},
+    {"WinterMelon", 0.0f, 0.0f, 0, false},
+    {"_Wing", 0.0f, 0.0f, 0, false},
+    {"_Wink", 0.0f, 0.0f, 0, false},
+    {"_Wind", 0.0f, 0.0f, 0, false},
+    {"Explorer", 0.0f, 0.0f, 0, false},
+    {"ExplodeONut_Blink", 0.0f, 0.0f, 0, false},
+
     {"LoseMusic", 1.00f, 1.00f, 1000, true},  /* zombies reached the house */
     {"WinMusic", 0.45f, 0.60f, 600, true},    /* level complete */
     {"_Win", 0.45f, 0.60f, 600, true},        /* Pinata party wins */
     {"Siren", 0.70f, 0.90f, 700, false},      /* "A huge wave of zombies is approaching" */
+
+    /* Explosions and instant kills. */
     {"CherryBomb", 1.00f, 0.80f, 400, false},
     {"Potato_Mine", 0.90f, 0.70f, 350, false},
-    {"Explo", 0.90f, 0.70f, 350, false},      /* General_Explo, Bird_Explo, SunBomb ..._Explo */
+    {"PrimalPotatoMine_Attack_Explode", 0.90f, 0.70f, 350, false},
+    {"PrimalPotatoMine_Plantfood_Explode", 0.90f, 0.70f, 350, false, 150},
     {"Jalepeno_Attack", 0.90f, 0.70f, 400, false},
+    {"ExplodeONut_Explode", 0.85f, 0.65f, 350, false},
+    {"Bombegranate_Attack", 0.85f, 0.65f, 350, false},
+    {"Banana_Explosion", 0.90f, 0.70f, 400, false},
+    {"MissileToe_Explosion", 0.85f, 0.70f, 400, false},
+    {"HotDate_Explosion", 0.70f, 0.55f, 300, false},
+    {"BowlingBulb_PlantFood_Explosion", 0.80f, 0.60f, 350, false},
+    {"ElectricBlueberry_Attack_LightningStrike", 0.85f, 0.75f, 300, false},
+    {"ElectricBlueberry_PlantFood_Thunder", 0.80f, 0.80f, 450, false, 300},
+    {"GrapeShot_Riccochet", 0.25f, 0.20f, 80, false, 250}, /* the fragments, case-insensitive match */
+    {"GrapeShot_Impact", 0.25f, 0.20f, 80, false, 250},
+    {"Grapeshot", 0.85f, 0.65f, 350, false, 300},
+    {"LavaGuava", 0.90f, 0.70f, 400, false},
+    {"Squash_Impact_Nitro", 0.80f, 0.55f, 260, false, 150},
     {"Squash_Impact", 0.70f, 0.40f, 220, false},
+    {"TangleKelp_Attack_Submerge", 0.55f, 0.35f, 250, false},
+    {"Coconut_Cannon_Fire", 0.80f, 0.60f, 300, false},
+    {"CoconutCannon_PF_Fire", 0.55f, 0.45f, 150, false, 180},
+    {"CoconutCannon_PF_Impact", 0.50f, 0.40f, 150, false, 180},
+
+    /* Rapid or repeated attacks that blow up: light, rate-limited (before the wide "Explo" below). */
+    {"Strawburst_Plantfood_Explode", 0.75f, 0.60f, 300, false, 200},
+    {"Strawburst_Attack_Explode", 0.40f, 0.30f, 120, false, 300},
+    {"DuskLobber_Impact_Explosion", 0.35f, 0.25f, 110, false, 300},
+    {"ShrinkingViolet_PlantFood_EnergyExplode", 0.65f, 0.55f, 300, false},
+    {"ShrinkingViolet_Attack_EnergyExplode", 0.50f, 0.40f, 220, false},
+    {"Holly_impact_explosion", 0.50f, 0.40f, 200, false, 200},
+    {"ExplodeONut_PlantFood", 0.50f, 0.40f, 300, false},
+    {"Explo", 0.90f, 0.70f, 350, false},      /* General_Explo, Bird_Explo, SunBomb ..._Explo */
+
+    /* Plant food: the moment it is given, then the big moves. */
+    {"FoodApply", 0.40f, 0.45f, 220, false},
+    {"MelonPult_Nitro", 0.75f, 0.60f, 450, false},
+    {"KernelPult_Nitro", 0.60f, 0.50f, 400, false},
+    {"CabbagePult_Nitro", 0.55f, 0.45f, 350, false},
+    {"CabbagePult_Impact_Nitro", 0.45f, 0.35f, 150, false, 150},
+    {"PepperPult_PlantFood_Attack", 0.75f, 0.60f, 400, false},
+    {"AppleMortar_Plantfood_Fire", 0.75f, 0.60f, 300, false, 150},
+    {"Akee_Plantfood_Fire", 0.50f, 0.40f, 200, false, 150},
+    {"SnapDragon_Nitro_Fire", 0.65f, 0.55f, 350, false, 200},
+    {"SnapDragon_PF", 0.65f, 0.55f, 350, false, 200},
+    {"ColdSnapDragon_Plantfood_Blast", 0.65f, 0.55f, 350, false, 200},
+    {"Torchwood_FireBall_Nitro", 0.60f, 0.50f, 300, false, 200},
+    {"Torchwood_PF", 0.60f, 0.50f, 300, false, 200},
+    {"LaserBean_Food", 0.75f, 0.65f, 500, false},
+    {"LightningReed_Nitro_Storm", 0.65f, 0.60f, 450, false},
+    {"LightningReed_Fire_PF", 0.50f, 0.50f, 250, false, 200},
+    {"LightningReed_Electrocute_PF", 0.50f, 0.50f, 250, false, 200},
+    {"Peashooter_Food", 0.55f, 0.45f, 350, false, 200},
+    {"PeaPod_Fire_PF", 0.55f, 0.45f, 300, false, 200},
+    {"Peapod_Impact_Nitro", 0.45f, 0.35f, 150, false, 200},
+    {"PrimalPeaShooter_Nitro", 0.65f, 0.55f, 400, false},
+    {"Peanut_PF_Attack", 0.55f, 0.45f, 250, false, 200},
+    {"SnowPea_PF", 0.50f, 0.45f, 300, false, 200},
+    {"IcebergLettuce_Freeze_PF", 0.60f, 0.55f, 350, false},
+    {"Spikerock_Nitro", 0.65f, 0.50f, 400, false},
+    {"SpikeWeed_PF", 0.55f, 0.45f, 350, false},
+    {"BonkChoy_Impact_Final", 0.60f, 0.45f, 220, false, 150},
+    {"BonkChoy_Impact_Nitro", 0.40f, 0.30f, 120, false, 200},
+    {"BonkChoy_Nitro", 0.55f, 0.45f, 350, false},
+    {"SpringBean_Impact_Nitro", 0.60f, 0.45f, 250, false, 150},
+    {"SpringBean_PF", 0.55f, 0.45f, 300, false},
+    {"StarFruit_Nitro", 0.55f, 0.45f, 350, false},
+    {"Strawburst_PF_Fire", 0.50f, 0.40f, 200, false, 200},
+    {"PhatBeet_PlantFood_Impact", 0.70f, 0.55f, 350, false, 200},
+    {"KiwiBeast_Plantfood_Impact", 0.65f, 0.55f, 300, false, 200},
+    {"Guacodile_PlantFood_Land", 0.60f, 0.45f, 250, false},
+    {"Stunion_PlantFood", 0.55f, 0.45f, 350, false},
+    {"Endurian_Plantfood", 0.50f, 0.40f, 300, false},
+    {"Potato_Nitro", 0.40f, 0.35f, 250, false, 600},
+    {"Blover_Attack", 0.45f, 0.60f, 500, false},
+    {"Hurrikale_Attack", 0.40f, 0.50f, 400, false, 400},
+
+    /* Heavy single hits. */
     {"Zomboss_Damage_Impact", 0.60f, 0.80f, 300, false},
     {"Zomboss_Attack_Projectile_Impact", 0.70f, 0.50f, 300, false},
     {"Zomboss_Attack_Rush", 0.80f, 0.60f, 450, false},
     {"Lawnmower", 0.45f, 0.35f, 500, false},
-    {"LavaGuava", 0.90f, 0.70f, 400, false},
+    {"IcebergLettuce_Freeze", 0.35f, 0.35f, 150, false},
+    {"IceBlock_Freeze", 0.35f, 0.35f, 150, false},
+    {"Chomper_Attack_Gulp", 0.35f, 0.25f, 140, false, 300},
+    {"GraveBusterChomp", 0.30f, 0.25f, 150, false, 400},
+    {"Guacodile_Attack_02_Land", 0.55f, 0.40f, 220, false, 200},
+    {"KiwiBeast_Attack_Stage3_Impact", 0.50f, 0.35f, 180, false, 300},
+    {"PhatBeet_Attack_Impact", 0.35f, 0.25f, 120, false, 350},
+    {"AppleMortar_Impact", 0.45f, 0.35f, 160, false, 300},
+    {"PepperPult_Impact", 0.40f, 0.30f, 140, false, 300},
+    {"MelonPult_Impact", 0.35f, 0.25f, 120, false, 350},
+    {"SpringBean_Activate", 0.40f, 0.30f, 160, false, 300},
+    {"ToadStool_Attack_Swallow", 0.30f, 0.25f, 140, false, 400},
+    {"TangleKelp_Attack_Emerge", 0.30f, 0.20f, 120, false},
+
+    /* Ordinary attacks: a light tap, never more than about twice a second. */
+    {"PrimalPeaShooter_Attack", 0.20f, 0.15f, 70, false, 450},
+    {"LaserBean_Fire", 0.20f, 0.20f, 80, false, 450},
+    {"Spikerock_Attack", 0.18f, 0.12f, 60, false, 500},
+    {"WasabiWhip_Impact", 0.18f, 0.12f, 60, false, 500},
+    {"CeleryStalker_Attack_Hit", 0.20f, 0.12f, 60, false, 500},
+    {"HotPotato_Attack", 0.25f, 0.20f, 100, false, 500},
+    {"Bloomerange_Impact", 0.12f, 0.10f, 50, false, 600},
+
     /* "Ready... Set... PLANT!" at the start of a level */
     {"Wave_Ready", 0.25f, 0.25f, 120, true},
     {"Wave_Set", 0.35f, 0.35f, 140, true},
     {"Wave_Plant", 0.65f, 0.65f, 280, true},
 };
+constexpr std::size_t kSoundRumbleCount = sizeof(kSoundRumbles) / sizeof(kSoundRumbles[0]);
 
 bool icontains(const std::string &hay, const char *needle) {
     const std::size_t n = std::strlen(needle);
@@ -96,9 +210,21 @@ const char *difficulty_for_level() {
 void rumble_for_sound(const std::string &name) {
     if (name.size() < 6 || std::strncmp(name.c_str(), "Play_", 5) != 0) return;
     if (icontains(name, "_Stop")) return; /* the end of a looping sound, not an event */
-    for (const SoundRumble &r : kSoundRumbles) {
+    /* When each entry last rumbled (ms on the steady clock), for the cooldowns. */
+    static std::atomic<std::int64_t> s_last[kSoundRumbleCount];
+    for (std::size_t i = 0; i < kSoundRumbleCount; ++i) {
+        const SoundRumble &r = kSoundRumbles[i];
         if (!icontains(name, r.part)) continue;
+        if (r.ms == 0) return;
         if (!r.any_time && !pvz2_game_is_in_level()) return;
+        if (r.cooldown_ms != 0) {
+            const std::int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                         std::chrono::steady_clock::now().time_since_epoch())
+                                         .count();
+            const std::int64_t last = s_last[i].load(std::memory_order_relaxed);
+            if (last != 0 && now - last < (std::int64_t)r.cooldown_ms) return;
+            s_last[i].store(now, std::memory_order_relaxed);
+        }
         pvz2_gamepad_rumble(r.low, r.high, r.ms);
         if (pvz2_config()->verbose) pvz2_log("[rumble] %s", name.c_str());
         return;

@@ -2303,29 +2303,76 @@ void friends_screen_draw_hud_button(SDL_Window *window) {
     glPushMatrix();
     glLoadIdentity();
 
-    /* Follow the game's own fades / loading dim: sample the News button's white border (the button just left
-     * of ours) in the frame the game composited, and darken ours by the same amount. */
-    float bright = 1.0f;
+    /* Follow the game's own fades: the News button (just left of ours) as the game composited it this frame,
+     * compared with how it looks fully shown. Whatever the fade is -- the HUD's own alpha, the loading dim
+     * (to black) or the white flash before a level such as the Pinata Party -- the button's pixels become
+     * vis * shown + (1 - vis) * something, so the slope of now-vs-shown over the button gives vis, and
+     * whether the mean went up or down says if it is fading to white or to dark. "Fully shown" is the frame
+     * with the most contrast seen since the HUD came up. */
+    float bright = 1.0f, vis = 1.0f;
+    bool to_white = false;
     {
-        const float k = (float)wh / 576.0f;
-        int rx = (int)(296.0f * k), ry = (int)(9.0f * k);
-        int rw = std::max(4, (int)(40.0f * k)), rh = std::max(4, (int)(9.0f * k));
-        if (rx + rw > ww) rw = ww - rx;
-        if (rw > 0 && ry + rh <= wh) {
+        static std::vector<float> s_ref;
+        static double s_ref_mean = 0.0, s_ref_var = 0.0;
+        static Uint64 s_last_ms = 0;
+        static int s_ref_h = 0;
+        const Uint64 now = SDL_GetTicks64();
+        if (now - s_last_ms > 1000 || s_ref_h != wh) {
+            s_ref.clear();
+            s_ref_var = 0.0;
+        }
+        s_last_ms = now;
+        s_ref_h = wh;
+
+        const float unit = (float)wh / 1536.0f;
+        const int rx = (int)((784.0f + 22.0f) * unit), ry = (int)((32.0f + 20.0f) * unit);
+        const int rw = std::max(6, (int)((133.0f - 44.0f) * unit)), rh = std::max(6, (int)((123.0f - 40.0f) * unit));
+        if (rx + rw <= ww && ry + rh <= wh) {
             std::vector<unsigned char> px((std::size_t)rw * rh * 4);
             glReadBuffer(GL_BACK);
             glPixelStorei(GL_PACK_ALIGNMENT, 1);
             glReadPixels(rx, wh - ry - rh, rw, rh, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
-            int mx = 0;
-            for (std::size_t i = 0; i + 3 < px.size(); i += 4) {
-                const int lum = (px[i] + px[i + 1] + px[i + 2]) / 3;
-                if (lum > mx) mx = lum;
+            constexpr int kGrid = 12;
+            std::vector<float> cur;
+            cur.reserve(kGrid * kGrid * 3);
+            for (int gy = 0; gy < kGrid; ++gy) {
+                for (int gx = 0; gx < kGrid; ++gx) {
+                    const int x = (gx * 2 + 1) * rw / (kGrid * 2), y = (gy * 2 + 1) * rh / (kGrid * 2);
+                    const unsigned char *q = px.data() + ((std::size_t)y * rw + x) * 4;
+                    cur.push_back(q[0]);
+                    cur.push_back(q[1]);
+                    cur.push_back(q[2]);
+                }
             }
-            bright = std::min(1.0f, (float)mx / 235.0f);
+            double mean = 0.0, var = 0.0;
+            for (float v : cur) mean += v;
+            mean /= (double)cur.size();
+            for (float v : cur) var += (v - mean) * (v - mean);
+            var /= (double)cur.size();
+            if (s_ref.size() != cur.size() || var > s_ref_var) {
+                s_ref = cur;
+                s_ref_mean = mean;
+                s_ref_var = var;
+            }
+            if (s_ref_var > 100.0) {
+                double cov = 0.0;
+                for (std::size_t i = 0; i < cur.size(); ++i) cov += (cur[i] - mean) * (s_ref[i] - s_ref_mean);
+                cov /= (double)cur.size();
+                vis = std::max(0.0f, std::min(1.0f, (float)(cov / s_ref_var)));
+                if (vis > 0.92f) vis = 1.0f; /* small animations on the News button */
+                to_white = mean > s_ref_mean + 4.0;
+            }
+        }
+        /* Dark fades keep the old look (ours darkened like the game's); white ones fade ours out. */
+        bright = to_white ? 1.0f : vis;
+        static float s_logged = -1.0f;
+        if (pvz2_config()->verbose && std::fabs(vis - s_logged) >= 0.1f) {
+            s_logged = vis;
+            pvz2_log("[friends] HUD button follows the News button: %.2f (%s)", vis, to_white ? "to white" : "to dark");
         }
     }
-    g_hud_brightness = bright;
-    if (bright < 0.12f) {
+    g_hud_brightness = vis;
+    if (vis < 0.12f) {
         glMatrixMode(GL_TEXTURE);
         glPopMatrix();
         glMatrixMode(GL_MODELVIEW);
@@ -2341,7 +2388,8 @@ void friends_screen_draw_hud_button(SDL_Window *window) {
 
     glBindTexture(GL_TEXTURE_2D, g_tex_hud_btn.id);
     const float shade = bright * (g_hud_btn_down ? 0.84f : 1.0f);
-    glColor4f(shade, shade, shade, 1.0f);
+    const float alpha = to_white ? vis : 1.0f;
+    glColor4f(shade, shade, shade, alpha);
     glBegin(GL_QUADS);
     glTexCoord2f(0, 0); glVertex2f(bx, by);
     glTexCoord2f(1, 0); glVertex2f(bx + bw, by);
@@ -2353,9 +2401,9 @@ void friends_screen_draw_hud_button(SDL_Window *window) {
         const float r = bh * 0.21f;
         const float cx = bx + bw - r * 0.45f;
         const float cy = by + r * 0.45f;
-        fill_round_rect(cx - r * 1.18f, cy - r * 1.18f, r * 2.36f, r * 2.36f, r * 1.18f, bright, bright, bright, 1.0f);
+        fill_round_rect(cx - r * 1.18f, cy - r * 1.18f, r * 2.36f, r * 2.36f, r * 1.18f, bright, bright, bright, alpha);
         fill_round_rect(cx - r * 0.90f, cy - r * 0.90f, r * 1.80f, r * 1.80f, r * 0.90f, 0.88f * bright,
-                        0.14f * bright, 0.12f * bright, 1.0f);
+                        0.14f * bright, 0.12f * bright, alpha);
     }
 
     glMatrixMode(GL_TEXTURE);
