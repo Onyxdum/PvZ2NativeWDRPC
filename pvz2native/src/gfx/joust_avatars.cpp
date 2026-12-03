@@ -264,6 +264,19 @@ void tick_gl() {
     if (err != GL_NO_ERROR) pvz2_log("[joust] painting avatars: GL error 0x%04x", (unsigned)err);
 }
 
+bool decode_image(const std::vector<std::uint8_t> &bytes, int &w, int &h, std::vector<std::uint8_t> &rgba) {
+    int n = 0;
+    unsigned char *px = bytes.empty() ? nullptr
+                                      : stbi_load_from_memory(bytes.data(), (int)bytes.size(), &w, &h, &n, 4);
+    if (px == nullptr || w <= 0 || h <= 0) {
+        if (px) stbi_image_free(px);
+        return false;
+    }
+    rgba.assign(px, px + (std::size_t)w * h * 4);
+    stbi_image_free(px);
+    return true;
+}
+
 void set_picture(int icon, const std::string &url) {
     if (icon < kFirstDiscordIcon || icon >= kIcons || !url_allowed(url)) return;
     std::lock_guard<std::mutex> lk(g_lock);

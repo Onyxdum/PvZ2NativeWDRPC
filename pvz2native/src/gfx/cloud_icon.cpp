@@ -116,4 +116,20 @@ const void *cloud_icon_filter_alpha(const void *data, int width, int height) {
     return data;
 }
 
+int cloud_icon_menu_atlas_etc1(const void *data, int image_size, int width, int height) {
+    if (data == nullptr || width != height) return 0;
+    for (const Placement &p : kPlacements)
+        if (width == p.dim && image_size >= width * height / 2 &&
+            etc_matches(p, static_cast<const std::uint8_t *>(data)))
+            return p.dim;
+    return 0;
+}
+
+int cloud_icon_menu_atlas_alpha(const void *data, int width, int height) {
+    if (data == nullptr || width != height) return 0;
+    for (const Placement &p : kPlacements)
+        if (width == p.dim && alpha_matches(p, static_cast<const std::uint8_t *>(data))) return p.dim;
+    return 0;
+}
+
 }  // namespace pvz2native

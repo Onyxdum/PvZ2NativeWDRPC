@@ -258,9 +258,12 @@ JOUST_SCHEDULE_DEFAULT = {"tournaments": [],
                                      "levelSets": JOUST_LEVEL_SETS}}
 JOUST_SCHEDULE_MAX = 5000
 JOUST_ENTRY_KEYS = {"start", "end", "length", "levelSet", "leaderboard", "crownSet", "tournamentRewardKeys",
-                    "progressiveRewardKeys", "note"}
+                    "progressiveRewardKeys", "note", "plant"}
 JOUST_REPEAT_KEYS = {"start", "length", "count", "levelSets", "levelSetOffset", "leaderboard", "crownSet",
-                     "tournamentRewardKeys", "progressiveRewardKeys", "note"}
+                     "tournamentRewardKeys", "progressiveRewardKeys", "note", "plant"}
+# The plant every player must take in a tournament's level (SeedBankProperties.PresetPlantList), as the
+# PlantTypes of the 6.6.1 OBB name them; "" = each level keeps its own. Sent to the port as "forcedPlant".
+JOUST_PLANTS = ['sunflower', 'peashooter', 'wallnut', 'tallnut', 'explodeonut', 'bonkchoy', 'cabbagepult', 'melonpult', 'cherry_bomb', 'coconutcannon', 'gravebuster', 'iceburg', 'laser_bean', 'potatomine', 'repeater', 'snapdragon', 'spikeweed', 'threepeater', 'torchwood', 'kernelpult', 'springbean', 'snowpea', 'chilibean', 'splitpea', 'lightningreed', 'peapod', 'magnifyinggrass', 'bloomerang', 'holonut', 'empea', 'blover', 'starfruit', 'imitater', 'jalapeno', 'wintermelon', 'twinsunflower', 'marigold', 'spikerock', 'powerlily', 'squash', 'citron', 'powerplant', 'sunshroom', 'puffshroom', 'fumeshroom', 'sunbean', 'magnetshroom', 'hypnoshroom', 'peanut', 'firepeashooter', 'lilypad', 'bowlingbulb', 'homingthistle', 'banana', 'chomper', 'guacodile', 'tanglekelp', 'ghostpepper', 'sweetpotato', 'sapfling', 'hurrikale', 'xshot', 'chardguard', 'pepperpult', 'kiwibeast', 'hotpotato', 'stunion', 'dandelion', 'sunpod', 'redstinger', 'goldleaf', 'sungun', 'akee', 'lavaguava', 'toadstool', 'endurian', 'stallia', 'strawburst', 'cactus', 'phatbeet', 'thymewarp', 'celerystalker', 'electricblueberry', 'sporeshroom', 'garlic', 'intensivecarrot', 'jackolantern', 'primalpeashooter', 'grapeshot', 'primalwallnut', 'perfumeshroom', 'coldsnapdragon', 'primalsunflower', 'primalpotatomine', 'shrinkingviolet', 'moonflower', 'nightshade', 'shadowshroom', 'bloominghearts', 'escaperoot', 'grimrose', 'dusklobber', 'goldbloom', 'electriccurrant', 'aloe', 'wasabiwhip', 'applemortar', 'bombegranate', 'missiletoe', 'parsnip', 'witchhazel', 'hotdate', 'caulipower', 'solartomato', 'electricpeashooter', 'hollyknight']
 
 
 def joust_now():
@@ -328,6 +331,10 @@ def joust_entry_options(src, base, what, errors):
                progressiveRewardKeys=list(pr) if isinstance(pr, list) else pr)
     note = src.get("note", base.get("note", ""))
     out["note"] = str(note)[:200]
+    plant = str(src.get("plant", base.get("plant", "")) or "")
+    if plant and plant not in JOUST_PLANTS:
+        errors.append("%s: unknown plant %r (a PlantTypes name such as goldbloom, or empty)" % (what, plant))
+    out["plant"] = plant
     return out
 
 
@@ -450,8 +457,12 @@ def joust_schedule_frozen_errors(old, new, now):
             errors.append("tournament %d (%s) has started and must stay in the table" % (n, joust_utc(o["start"])))
             break
         t = new[i]
-        for k in ("start", "levelSet", "leaderboard", "crownSet", "tournamentRewardKeys", "progressiveRewardKeys"):
-            if t[k] != o[k]:
+        for k in ("start", "levelSet", "leaderboard", "crownSet", "tournamentRewardKeys", "progressiveRewardKeys", "plant"):
+            if k == "plant" and o["end"] > now:
+                if t.get(k, "") != o.get(k, ""):
+                    warnings.append("the running tournament %d now forces %s" % (n, t.get(k) or "each level's own plant"))
+                continue  # the running tournament's plant may change (players get it at their next match)
+            if t.get(k, "") != o.get(k, ""):
                 errors.append("tournament %d has started: its %s cannot change (%r -> %r)" % (n, k, o[k], t[k]))
         if o["end"] <= now:
             if t["end"] != o["end"]:
@@ -553,7 +564,7 @@ JOUST_SCHEDULE = joust_schedule_load()
 JOUST_CDN_SCHEDULE_RE = re.compile(r"^/cdn/joust_schedule\.json(\.[0-9]+(\.[0-9]+)*)?$", re.I)
 
 
-# --- CDN files from the NAS -----------------------------------------------------------------------------
+# --- CDN files from the server -----------------------------------------------------------------------------
 #
 # The game's CDN (pvz2-live.ecs.popcap.com: liveconfig, magento_schedule, lod_config, quests...) is served by
 # the port from each player's own copy of the OBB's files. A file put in <data dir>/cdn/ under the name the
@@ -569,7 +580,7 @@ CDN_HASHES = {}  # name -> (mtime_ns, size, sha1)
 
 
 def cdn_index():
-    """{name: (size, sha1 hex)} of the files the NAS serves in place of the OBB's."""
+    """{name: (size, sha1 hex)} of the files the server serves in place of the OBB's."""
     out = {}
     try:
         names = os.listdir(CDN_DIR)
@@ -595,6 +606,561 @@ def cdn_index():
             CDN_HASHES[name] = cached
         out[name] = (cached[1], cached[2])
     return out
+
+
+# --- Seasonal events (Piñata Party / Lawn of Doom) -------------------------------------------------------
+#
+# The daily event of both versions is lod_config's "Schedules": one entry per day (StartDate, Holiday, level,
+# banner, piñata loot, UID). The OBB's end in 2016 (4.5.2) / 2018 (6.6.1). The owner's events live in
+# <data dir>/_events.json; for each version that has any, the server writes cdn/lod_config.json.<ver> =
+# the original (cdn/originales/lod_config.json.<ver>.txt) + one entry per event day, copied from the most
+# recent run of that holiday in the original and re-dated. Every day gets a UID never used before: the game
+# remembers finished days by UID, and a reused one shows as already played.
+#
+# Art: holidays whose banner/piñata images were downloadable content in 2016-18 are missing from the OBB
+# (EVENT_ART = images present / referenced, measured on the OBBs). Those days run as the "default" holiday
+# (generic banner and piñatas, same levels) unless the owner asks otherwise.
+
+EVENTS_FILE = os.path.join(DATA_DIR, "_events.json")
+EVENTS_LOCK = threading.Lock()
+EVENT_VERSIONS = ("6.6", "4.5")
+EVENT_UID_FIRST = 5100
+EVENT_MAX_DAYS = 120
+EVENT_ART = {"6.6":{"default":[8,8],"birthday":[9,9],"xmas":[21,21],"easter":[10,10],"stpatrick":[7,7],"halloween":[2,11],"foodfight":[5,5],"valentines":[12,12],"progressive":[3,11],"unvault1":[2,6],"summernights":[14,15],"progressive2":[3,11],"thingsandstuff":[3,17],"timetwist1":[2,6],"beghouledbeyond":[7,7],"classic":[9,14],"bigbrainz":[9,9],"scoretest1":[8,8],"egypt_bg":[1,1],"cowboy_bg":[1,1],"future_bg":[1,1],"dark_bg":[1,1],"beach_bg":[1,1],"iceage_bg":[1,1],"lostcity_bg":[1,1],"eighties_bg":[1,1],"dino_bg":[1,1]},"4.5":{"default":[8,8],"birthday":[0,9],"xmas":[0,19],"easter":[2,10],"futuretea":[2,4],"darktease":[2,4],"extreme":[0,0],"anniv":[0,0],"chicken":[2,3],"imp":[2,3],"beachtea":[2,4],"beachnow":[2,4],"beachte2":[2,4],"beachnw2":[2,4],"icetea1":[2,4],"icenow1":[2,4],"stpatrick":[6,6],"halloween":[2,9],"foodfight":[0,4],"football":[2,3],"valentines":[1,11],"icetea2":[2,5],"icenow2":[2,5],"progressive":[3,11],"losttea1":[2,5],"lostnow1":[2,4],"losttea2":[2,5],"lostnow2":[2,4],"unvault1":[3,6],"summernights":[2,14],"80s_tea1":[2,4],"80s_now1":[2,4],"80s_tea2":[2,4],"80s_now2":[2,4],"progressive2":[3,11],"dinotea1":[2,5],"dinonow1":[2,4],"dinotea2":[2,5],"dinonow2":[2,4],"moderntea1":[5,5],"modernnow1":[3,3],"modernnow2":[3,3],"thingsandstuff":[3,11],"egypt_bg":[1,1],"cowboy_bg":[1,1],"future_bg":[1,1],"dark_bg":[1,1],"beach_bg":[1,1],"iceage_bg":[1,1],"lostcity_bg":[1,1],"eighties_bg":[1,1],"dino_bg":[1,1]}}
+EVENT_NAMES = {"xmas": "Navidad (Feastivus)", "halloween": "Halloween", "easter": "Pascua (Springening)",
+               "valentines": "San Valentín", "stpatrick": "San Patricio", "birthday": "Cumpleaños",
+               "summernights": "Noches de verano", "foodfight": "Food Fight (Acción de Gracias)",
+               "default": "Genérico", "none": "Sin fiesta", "bigbrainz": "Big Brainz", "classic": "Clásico",
+               "beghouledbeyond": "Beghouled Beyond", "thingsandstuff": "Héroes", "timetwist1": "Time Twister",
+               "progressive": "Progresivo", "progressive2": "Progresivo 2", "unvault1": "Unvault"}
+_EVENT_ORIGINALS = {}
+
+
+def event_original(ver):
+    """The original lod_config of a version (parsed), or None."""
+    path = os.path.join(CDN_DIR, "originales", "lod_config.json.%s.txt" % ver)
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    cached = _EVENT_ORIGINALS.get(ver)
+    if not cached or cached[0] != st.st_mtime_ns:
+        with open(path, "r", encoding="utf-8") as f:
+            cached = (st.st_mtime_ns, json.load(f))
+        _EVENT_ORIGINALS[ver] = cached
+    return cached[1]
+
+
+def event_template(orig, holiday):
+    """The schedule days to copy for `holiday`: its most recent run of consecutive days in the original
+    (any run of plain days for a holiday that never had one)."""
+    s = orig["objects"][0]["objdata"]["Schedules"]
+    days = [x for x in s if x.get("Holiday") == holiday] or [x for x in s if x.get("Holiday") == "none"]
+    days.sort(key=lambda x: x["StartDate"])
+    runs, cur = [], []
+    for x in days:
+        if cur and x["StartDate"] - cur[-1]["StartDate"] > 86400:
+            runs.append(cur)
+            cur = []
+        cur.append(x)
+    if cur:
+        runs.append(cur)
+    return max(runs[-3:], key=len) if runs else []
+
+
+def event_art_ok(ver, holiday):
+    have, total = EVENT_ART.get(ver, {}).get(holiday, [0, 1])
+    return total == 0 or have == total
+
+
+def events_load():
+    try:
+        with open(EVENTS_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        data = {}
+    data.setdefault("nextUid", EVENT_UID_FIRST)
+    data.setdefault("events", [])
+    data.setdefault("generated", [])
+    return data
+
+
+def events_save(data):
+    tmp = EVENTS_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, EVENTS_FILE)
+
+
+def event_check(ev, data, errors):
+    """Normalises one event posted by the panel (start as a UTC day, days, versions, holiday)."""
+    out = {"id": str(ev.get("id") or "ev%d" % int(time.time() * 1000)), "note": str(ev.get("note", ""))[:200]}
+    try:
+        out["start"] = joust_parse_time(ev.get("start"), "start") // 86400 * 86400
+    except ValueError as ex:
+        errors.append(str(ex))
+        return None
+    days = ev.get("days")
+    if not isinstance(days, int) or isinstance(days, bool) or not 1 <= days <= EVENT_MAX_DAYS:
+        errors.append("days must be 1..%d" % EVENT_MAX_DAYS)
+        return None
+    out["days"] = days
+    versions = [v for v in ev.get("versions") or [] if v in EVENT_VERSIONS]
+    if not versions:
+        errors.append("choose at least one version (6.6 / 4.5)")
+        return None
+    out["versions"] = versions
+    holiday = str(ev.get("holiday", ""))
+    for v in versions:
+        orig = event_original(v)
+        if orig is None:
+            errors.append("no original lod_config for %s in cdn/originales" % v)
+            return None
+        names = [h["Name"] for h in orig["objects"][0]["objdata"]["HolidayEvents"]] + ["none"]
+        if holiday not in names:
+            errors.append("holiday %r does not exist in %s" % (holiday, v))
+            return None
+    out["holiday"] = holiday
+    out["forceArt"] = bool(ev.get("forceArt"))
+    # The map banner of every day of the event (each holiday's banners show one of its plants); "" = the
+    # original rotation.
+    banner = str(ev.get("banner") or "")
+    if banner:
+        for v in versions:
+            names = [b.get("Name") for h in event_original(v)["objects"][0]["objdata"]["HolidayEvents"]
+                     if h["Name"] == holiday for b in h.get("Banners", [])]
+            if banner not in names:
+                errors.append("banner %r does not exist for %s in %s" % (banner, holiday, v))
+                return None
+    out["banner"] = banner
+    return out
+
+
+def events_build(data):
+    """Writes cdn/lod_config.json.<ver> for every version with events (and removes the ones it wrote
+    before for versions left without any). Returns a list of problems (overlapping days)."""
+    problems = []
+    os.makedirs(CDN_DIR, exist_ok=True)
+    generated = []
+    for ver in EVENT_VERSIONS:
+        evs = sorted((e for e in data["events"] if ver in e["versions"]), key=lambda e: e["start"])
+        name = "lod_config.json.%s" % ver
+        if not evs:
+            if name in data["generated"] and os.path.isfile(os.path.join(CDN_DIR, name)):
+                os.remove(os.path.join(CDN_DIR, name))
+            continue
+        orig = event_original(ver)
+        if orig is None:
+            problems.append("%s: no original in cdn/originales" % ver)
+            continue
+        d = json.loads(json.dumps(orig))
+        sched = d["objects"][0]["objdata"]["Schedules"]
+        taken = {}
+        for e in evs:
+            tpl = event_template(orig, e["holiday"])
+            if not tpl:
+                problems.append("%s: no days to copy for %s" % (ver, e["holiday"]))
+                continue
+            generic = not e.get("forceArt") and not event_art_ok(ver, e["holiday"])
+            base_uid = e["uids"][ver]
+            for k in range(e["days"]):
+                day = e["start"] + k * 86400
+                if day in taken:
+                    problems.append("%s: %s overlaps %s on %s" % (ver, e["id"], taken[day], joust_utc(day)[:10]))
+                    continue
+                taken[day] = e["id"]
+                t = json.loads(json.dumps(tpl[k % len(tpl)]))
+                t["StartDate"] = day
+                t["UID"] = base_uid + k
+                t["NumberOfDaysAvailable"] = 1
+                t["Holiday"] = e["holiday"]
+                if e.get("banner") and not generic:
+                    t["HolidayBannerName"] = e["banner"]
+                if generic:
+                    t["Holiday"] = "default"
+                    t.pop("HolidayBannerName", None)
+                    t["LootCommonPinata"], t["LootValuablePinata"] = "Common", "Valuable"
+                sched.append(t)
+        tmp = os.path.join(CDN_DIR, name + ".tmp")
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(d, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, os.path.join(CDN_DIR, name))
+        generated.append(name)
+    data["generated"] = generated
+    return problems
+
+
+def events_change(body):
+    """(status, payload) for the panel: {"action": "add"|"update"|"delete", "event": {...}}."""
+    with EVENTS_LOCK:
+        data = events_load()
+        action = body.get("action")
+        errors = []
+        if action == "delete":
+            eid = str((body.get("event") or {}).get("id", ""))
+            before = len(data["events"])
+            data["events"] = [e for e in data["events"] if e["id"] != eid]
+            if len(data["events"]) == before:
+                return 404, {"ok": False, "errors": ["no event %r" % eid]}
+        elif action in ("add", "update"):
+            ev = event_check(body.get("event") or {}, data, errors)
+            if ev is None:
+                return 400, {"ok": False, "errors": errors}
+            old = next((e for e in data["events"] if e["id"] == ev["id"]), None)
+            if action == "update" and old is None:
+                return 404, {"ok": False, "errors": ["no event %r" % ev["id"]]}
+            if action == "add" and old is not None:
+                return 400, {"ok": False, "errors": ["event %r exists" % ev["id"]]}
+            # Days keep their UIDs while start and length stay; anything else gets new ones.
+            uids = {}
+            for v in ev["versions"]:
+                if old and v in old.get("uids", {}) and old["start"] == ev["start"] and old["days"] >= ev["days"]:
+                    uids[v] = old["uids"][v]
+                else:
+                    uids[v] = data["nextUid"]
+                    data["nextUid"] += ev["days"]
+            ev["uids"] = uids
+            data["events"] = [e for e in data["events"] if e["id"] != ev["id"]] + [ev]
+        else:
+            return 400, {"ok": False, "errors": ["unknown action"]}
+        # Refuse overlaps before writing anything.
+        for ver in EVENT_VERSIONS:
+            seen = {}
+            for e in data["events"]:
+                if ver not in e["versions"]:
+                    continue
+                for k in range(e["days"]):
+                    day = e["start"] + k * 86400
+                    if day in seen and seen[day] != e["id"]:
+                        return 400, {"ok": False, "errors": ["%s: two events on %s" % (ver, joust_utc(day)[:10])]}
+                    seen[day] = e["id"]
+        problems = events_build(data)
+        events_save(data)
+        return 200, {"ok": True, "problems": problems} | events_view(data)
+
+
+def events_view(data=None):
+    data = data or events_load()
+    holidays = {}
+    for ver in EVENT_VERSIONS:
+        orig = event_original(ver)
+        if orig is None:
+            continue
+        rows = []
+        for h in orig["objects"][0]["objdata"]["HolidayEvents"]:
+            have, total = EVENT_ART.get(ver, {}).get(h["Name"], [0, 0])
+            rows.append({"name": h["Name"], "label": EVENT_NAMES.get(h["Name"], h["Name"]), "art": [have, total],
+                         "artOk": event_art_ok(ver, h["Name"]), "templateDays": len(event_template(orig, h["Name"])),
+                         "banners": [b.get("Name") for b in h.get("Banners", []) if b.get("Name")
+                                     and "UNUSED" not in b["Name"] and "NOT_USED" not in b["Name"]]})
+        holidays[ver] = rows
+    events = []
+    now = joust_now()
+    for e in sorted(data["events"], key=lambda e: e["start"]):
+        end = e["start"] + e["days"] * 86400
+        events.append(e | {"startUtc": joust_utc(e["start"])[:10], "endUtc": joust_utc(end - 86400)[:10],
+                           "state": "ended" if end <= now else ("running" if e["start"] <= now else "upcoming")})
+    return {"events": events, "holidays": holidays, "generated": data["generated"]}
+
+
+# --- News ("Noticias y actualizaciones", 6.6.1 settings screen) -----------------------------------------
+#
+# The screen shows the object aliased SettingsNewsData from the CDN file News.json (store "news"):
+# NewsData {NewsDataEntries: [NewsEntry {Date (time_t), HeaderIcon (image id), HeaderScale (float),
+# DownloadableBanner (string), LocalizedData: {<language>: {Text}}}]} -- class descriptors in libPVZ2.so
+# (an object aliased "NewsData" is loaded but never shown). Items = the panel's own ones (`_news.json`) plus,
+# when enabled, the release notes of the latest GitHub releases (English and Spanish sections of each body),
+# refreshed every hour by a background thread.
+
+NEWS_FILE = "news.json.6.6"
+NEWS_CONFIG = os.path.join(DATA_DIR, "_news.json")
+NEWS_RELEASES_CACHE = os.path.join(DATA_DIR, "_news_releases.json")
+NEWS_REPO = os.environ.get("PVZ2_RELEASES_REPO", "Onyxdum/PvZ2NativeWDRPC")
+NEWS_LANG_ES = ("es", "ES", "es-ES", "es_ES")
+NEWS_LANG_EN = ("en", "EN", "en-US", "en_US", "fr", "de", "it", "pt", "ru", "zh", "ja", "ko")
+NEWS_TEXT_MAX = 1500
+NEWS_LOCK = threading.Lock()
+
+
+def news_config():
+    try:
+        with open(NEWS_CONFIG, "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+    except Exception:
+        cfg = None
+    if cfg is None:
+        # First run: the hand-written items of the earlier file become the panel's own.
+        cfg = {"manual": [], "releases": {"on": False, "count": 5}}
+        try:
+            with open(os.path.join(CDN_DIR, NEWS_FILE), "r", encoding="utf-8") as f:
+                for e in json.load(f)["objects"][0]["objdata"]["NewsDataEntries"]:
+                    loc = e.get("LocalizedData") or {}
+                    cfg["manual"].append({"date": int(e.get("Date", 0)), "icon": e.get("HeaderIcon", ""),
+                                          "banner": e.get("DownloadableBanner", ""),
+                                          "es": (loc.get("es") or {}).get("Text", ""),
+                                          "en": (loc.get("en") or {}).get("Text", "")})
+        except Exception:
+            pass
+    cfg.setdefault("manual", [])
+    cfg.setdefault("releases", {"on": False, "count": 5})
+    return cfg
+
+
+def news_plain(md):
+    """A release section in Markdown as plain text for the game's text box."""
+    out = []
+    for line in md.replace("\r", "").split("\n"):
+        line = re.sub(r"\*\*(.+?)\*\*", r"\1", line)
+        line = re.sub(r"[*_`]", "", line)
+        line = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", line)
+        line = re.sub(r"^\s*#+\s*", "", line)
+        line = re.sub(r"^\s*[-+]\s+", "- ", line)
+        out.append(line.rstrip())
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+    return text if len(text) <= NEWS_TEXT_MAX else text[:NEWS_TEXT_MAX - 3].rstrip() + "..."
+
+
+def news_release_sections(body):
+    """(english, spanish) parts of a release body: '### What's New ...' and '### Novedades ...' up to '---'."""
+    def part(pattern):
+        m = re.search(pattern + r"[^\n]*\n(.*?)(?:\n---|\Z)", body or "", re.S | re.I | re.M)
+        return m.group(1).strip() if m else ""
+    en, es = part(r"^#+\s*What's New"), part(r"^#+\s*Novedades")
+    if not en and not es:
+        en = (body or "").split("\n---", 1)[0]
+    return en, es
+
+
+def news_fetch_releases():
+    """The repository's releases from GitHub (public API, cached on disk for when GitHub is unreachable)."""
+    req = urllib.request.Request("https://api.github.com/repos/%s/releases?per_page=20" % NEWS_REPO,
+                                 headers={"Accept": "application/vnd.github+json", "User-Agent": "pvz2-cloud-server"})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        data = json.loads(r.read().decode("utf-8"))
+    rel = [{"tag": x.get("tag_name", ""), "name": x.get("name", ""), "date": x.get("published_at", ""),
+            "body": x.get("body") or ""} for x in data if not x.get("draft") and not x.get("prerelease")]
+    with open(NEWS_RELEASES_CACHE + ".tmp", "w", encoding="utf-8") as f:
+        json.dump({"fetched": joust_now(), "releases": rel}, f, ensure_ascii=False)
+    os.replace(NEWS_RELEASES_CACHE + ".tmp", NEWS_RELEASES_CACHE)
+    return rel
+
+
+def news_cached_releases():
+    try:
+        with open(NEWS_RELEASES_CACHE, "r", encoding="utf-8") as f:
+            c = json.load(f)
+        return c.get("releases", []), int(c.get("fetched", 0))
+    except Exception:
+        return [], 0
+
+
+def news_entry(date, es, en, icon="", banner=""):
+    loc = {k: {"Text": es or en} for k in NEWS_LANG_ES} | {k: {"Text": en or es} for k in NEWS_LANG_EN}
+    return {"Date": int(date), "HeaderIcon": icon or "IMAGE_UI_MAINMENU_MM_NEWSICON", "HeaderScale": 1.0,
+            "DownloadableBanner": banner or "", "LocalizedData": loc}
+
+
+def news_build(cfg=None):
+    """Writes cdn/news.json.6.6 from the panel's items and the latest releases (newest first)."""
+    cfg = cfg or news_config()
+    items = [news_entry(e["date"], e.get("es", ""), e.get("en", ""), e.get("icon", ""), e.get("banner", ""))
+             for e in cfg["manual"]]
+    r = cfg["releases"]
+    if r.get("on"):
+        releases, _ = news_cached_releases()
+        for x in releases[:max(1, min(20, int(r.get("count", 5))))]:
+            en, es = news_release_sections(x["body"])
+            title = x["name"] or x["tag"]
+            try:
+                date = joust_parse_time(x["date"], "release date")
+            except ValueError:
+                date = joust_now()
+            items.append(news_entry(date, news_plain("%s\n\n%s" % (title, es or en)), news_plain("%s\n\n%s" % (title, en or es))))
+    items.sort(key=lambda e: -e["Date"])
+    path = os.path.join(CDN_DIR, NEWS_FILE)
+    os.makedirs(CDN_DIR, exist_ok=True)
+    if not items:
+        if os.path.isfile(path):
+            os.remove(path)
+        return
+    d = {"version": 1, "objects": [{"aliases": ["SettingsNewsData"], "objclass": "NewsData",
+                                    "objdata": {"NewsDataEntries": items}}]}
+    with open(path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
+        json.dump(d, f, ensure_ascii=False, indent=1)
+    os.replace(path + ".tmp", path)
+
+
+def news_releases_loop():
+    """Background: refreshes the releases every hour and rebuilds the news when they changed."""
+    while True:
+        try:
+            with NEWS_LOCK:
+                cfg = news_config()
+                if cfg["releases"].get("on"):
+                    before, _ = news_cached_releases()
+                    if news_fetch_releases() != before:
+                        news_build(cfg)
+        except Exception as ex:
+            print("[news] releases refresh failed: %s" % ex)
+        time.sleep(3600)
+
+
+def news_view():
+    cfg = news_config()
+    releases, fetched = news_cached_releases()
+    return {"news": [{"date": joust_utc(int(e["date"]))[:10], "icon": e.get("icon", ""), "banner": e.get("banner", ""),
+                      "es": e.get("es", ""), "en": e.get("en", "")} for e in cfg["manual"]],
+            "releases": cfg["releases"] | {"fetched": joust_utc(fetched) if fetched else "",
+                                           "latest": [x["name"] or x["tag"] for x in releases[:5]]}}
+
+
+def news_save(body):
+    with NEWS_LOCK:
+        cfg = news_config()
+        if "news" in body:
+            entries = body.get("news")
+            if not isinstance(entries, list) or len(entries) > 50:
+                return 400, {"ok": False, "errors": ["news must be a list (at most 50)"]}
+            manual = []
+            for i, e in enumerate(entries):
+                try:
+                    date = joust_parse_time(e.get("date") or joust_now(), "news[%d].date" % i)
+                except ValueError as ex:
+                    return 400, {"ok": False, "errors": [str(ex)]}
+                es, en = str(e.get("es", ""))[:2000], str(e.get("en", ""))[:2000]
+                if not es and not en:
+                    return 400, {"ok": False, "errors": ["news[%d] has no text" % i]}
+                manual.append({"date": date, "icon": str(e.get("icon") or ""), "banner": str(e.get("banner", "")),
+                               "es": es, "en": en})
+            cfg["manual"] = manual
+        if "releases" in body:
+            r = body.get("releases") or {}
+            cfg["releases"] = {"on": bool(r.get("on")), "count": max(1, min(20, int(r.get("count", 5) or 5)))}
+            if cfg["releases"]["on"] and (r.get("refresh") or not news_cached_releases()[0]):
+                try:
+                    news_fetch_releases()
+                except Exception as ex:
+                    return 502, {"ok": False, "errors": ["GitHub could not be read: %s" % ex]}
+        with open(NEWS_CONFIG + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=1)
+        os.replace(NEWS_CONFIG + ".tmp", NEWS_CONFIG)
+        news_build(cfg)
+    return 200, {"ok": True} | news_view()
+
+
+CDN_IMG_DIR = os.path.join(CDN_DIR, "img")
+CDN_IMG_TYPES = {bytes.fromhex("89504e47"): ("png", "image/png"), bytes.fromhex("ffd8ff"): ("jpg", "image/jpeg")}
+CDN_IMG_MAX = 4 * 1024 * 1024
+
+
+def cdn_image_type(raw):
+    for magic, t in CDN_IMG_TYPES.items():
+        if raw.startswith(magic):
+            return t
+    return None
+
+
+def cdn_images():
+    try:
+        names = sorted(n for n in os.listdir(CDN_IMG_DIR) if CDN_NAME_RE.match(n))
+    except OSError:
+        names = []
+    return [{"name": n, "url": PUBLIC_BASE_URL + "/cdn/img/" + n} for n in names]
+
+
+MENU_BANNER_FILE = os.path.join(DATA_DIR, "_menu_banner.json")
+MENU_BANNER_MAX_PICTURES = 10
+MENU_BANNER_TEXT_ROOM = {"es": 159, "en": 115}  # title + subtitle, UTF-16 units (smallest of the languages)
+
+
+def menu_banner_load():
+    try:
+        with open(MENU_BANNER_FILE, "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+    except Exception:
+        cfg = {}
+    cfg.setdefault("images", [])
+    cfg.setdefault("interval", 8)
+    cfg.setdefault("texts", {"on": False})
+    if not cfg["images"] and os.path.isfile(os.path.join(CDN_DIR, "menu_banner.img")) and "_migrated" not in cfg:
+        cfg["images"] = ["menu_banner.img"]  # the single banner of the first version of the panel
+    cfg["_migrated"] = True
+    return cfg
+
+
+def menu_banner_save(cfg):
+    """Stores the config and writes cdn/menu_banner.txt, the description the port reads."""
+    cfg["images"] = [n for n in cfg["images"] if os.path.isfile(os.path.join(CDN_DIR, n))]
+    cfg["en"] = {k: v for k, v in (cfg.get("en") or {}).items() if k in cfg["images"]}
+    with open(MENU_BANNER_FILE + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=1)
+    os.replace(MENU_BANNER_FILE + ".tmp", MENU_BANNER_FILE)
+    desc = os.path.join(CDN_DIR, "menu_banner.txt")
+    if not cfg["images"]:
+        if os.path.isfile(desc):
+            os.remove(desc)
+        return
+    lines = ["interval=%d" % int(cfg["interval"])] + ["image=" + n for n in cfg["images"]]
+    t = cfg["texts"]
+    if t.get("on") and cfg.get("offlineText"):  # retired: the carousel pictures carry their own text
+        for k in ("title", "subtitle"):
+            for lang in ("es", "en"):
+                lines.append("%s.%s=%s" % (k, lang, str(t.get("%s_%s" % (k, lang), "")).replace("\n", " ").replace("\r", " ")))
+    os.makedirs(CDN_DIR, exist_ok=True)
+    with open(desc + ".tmp", "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(desc + ".tmp", desc)
+
+
+DRAPER_ACTIONS = ("", "deeplink:joust", "deeplink:quests", "deeplink:egypt", "deeplink:pirate", "deeplink:cowboy",
+                  "deeplink:future", "deeplink:dark", "deeplink:beach", "deeplink:iceage", "deeplink:lostcity",
+                  "deeplink:eighties", "deeplink:dino", "deeplink:modern")
+
+
+def draper_carousel(request_path, body):
+    """EA's Draper "persistent-ads" answer for the main menu carousel (menu_carousel): one ad per banner
+    picture of the panel. Fields as libPVZ2.so reads them (MarketingComponent::GetAds): ads[].provider,
+    ads[].payload.{id, asset, action, app_store_view_item_id, view_track, click_track}."""
+    cfg = menu_banner_load()
+    actions = cfg.get("actions") or {}
+    english = cfg.get("en") or {}
+    parts = request_path.strip("/").split("/")
+    lang = parts[-2].lower() if len(parts) >= 2 else "es"  # .../android/<lang>/menu_carousel
+    ads = []
+    for name in cfg["images"]:
+        if not os.path.isfile(os.path.join(CDN_DIR, name)):
+            continue
+        shown = name
+        if not lang.startswith("es") and english.get(name) and os.path.isfile(os.path.join(CDN_DIR, english[name])):
+            shown = english[name]  # the picture's text is drawn in it: the English one for every other language
+        ads.append({"provider": "draper", "payload": {
+            "id": shown, "asset": PUBLIC_BASE_URL + "/cdn/" + shown, "action": actions.get(name, ""),
+            "app_store_view_item_id": "", "view_track": "", "click_track": ""}})
+    return {"ads": ads}
+
+
+def menu_banner_view(index=None):
+    index = cdn_index() if index is None else index
+    cfg = menu_banner_load()
+    return {"images": [{"name": n, "url": "/cdn/%s?%s" % (n, index.get(n, (0, ""))[1][:8]),
+                        "action": (cfg.get("actions") or {}).get(n, ""),
+                        "en": bool((cfg.get("en") or {}).get(n)),
+                        "src": os.path.isfile(os.path.join(CDN_DIR, "_src", n)),
+                        "srcComposed": os.path.isfile(os.path.join(CDN_DIR, "_src", n + ".composed"))} for n in cfg["images"]],
+            "actions": list(DRAPER_ACTIONS),
+            "interval": cfg["interval"], "texts": cfg["texts"], "room": MENU_BANNER_TEXT_ROOM}
+
+
+def cdn_admin_list():
+    index = cdn_index()
+    try:
+        originals = sorted(n[:-4] for n in os.listdir(os.path.join(CDN_DIR, "originales")) if n.endswith(".txt"))
+    except OSError:
+        originals = []
+    gen = set(events_load()["generated"]) | {NEWS_FILE}
+    return {"files": [{"name": n, "size": s, "sha1": h, "managed": n in gen} for n, (s, h) in index.items()],
+            "originals": originals, "images": cdn_images(),
+            "menuBanner": menu_banner_view(index)}
 
 
 def joust_week(now=None):
@@ -627,9 +1193,10 @@ def joust_schedule_view(s, everything=False, now=None):
                      "days": round((t["end"] - t["start"]) / 86400, 2), "levelSet": t["levelSet"],
                      "leaderboard": t["leaderboard"], "crownSet": t["crownSet"],
                      "tournamentRewardKeys": t["tournamentRewardKeys"],
-                     "progressiveRewardKeys": t["progressiveRewardKeys"], "note": t["note"]})
+                     "progressiveRewardKeys": t["progressiveRewardKeys"], "note": t["note"], "plant": t.get("plant", "")})
     last = s.tournaments[-1]
     return {"isDefault": s.is_default, "now": joust_utc(now), "current": cur + 1, "count": len(s.tournaments),
+            "plants": JOUST_PLANTS,
             "lastEnds": joust_utc(last["end"]), "table": s.table, "tournaments": rows}
 
 
@@ -640,20 +1207,48 @@ def joust_schedule_replace(table, dry_run=False):
     use_default = isinstance(table, dict) and table.get("useDefault") is True and len(table) == 1
     if use_default:
         table = JOUST_SCHEDULE_DEFAULT
+    elif isinstance(table, dict) and isinstance(table.get("setPlant"), dict) and len(table) == 1:
+        # One tournament's plant (the panel's "Editar" button): the whole calendar as it is, with that one
+        # tournament's plant changed. Ended tournaments stay refused by the frozen check below.
+        want = table["setPlant"]
+        try:
+            idx = int(want.get("id")) - 1
+        except (TypeError, ValueError):
+            return 400, {"ok": False, "errors": ["setPlant needs the tournament id"]}
+        if not 0 <= idx < len(JOUST_SCHEDULE.tournaments):
+            return 400, {"ok": False, "errors": ["no tournament %s" % want.get("id")]}
+        entries = []
+        for i, t in enumerate(JOUST_SCHEDULE.tournaments):
+            e = {"start": joust_utc(t["start"]), "end": joust_utc(t["end"]), "levelSet": t["levelSet"],
+                 "leaderboard": t["leaderboard"], "crownSet": t["crownSet"],
+                 "tournamentRewardKeys": list(t["tournamentRewardKeys"]),
+                 "progressiveRewardKeys": list(t["progressiveRewardKeys"]), "note": t["note"],
+                 "plant": t.get("plant", "")}
+            if i == idx:
+                e["plant"] = str(want.get("plant") or "")
+            entries.append(e)
+        table = {"tournaments": entries}
     elif isinstance(table, dict) and table.get("keepStarted") is True:
         # Shorthand: the tournaments that have started (the running one included, its end moved to
         # `currentEnd` if given) stay as they are, and the posted ones follow them.
         started = []
+        # Only the running tournament's plant (no new tournaments, no repeat, no new end): the rest of the
+        # calendar stays as it is instead of being cut after the running tournament.
+        keep_all = not any(k in table for k in ("tournaments", "repeat", "currentEnd"))
         for t in JOUST_SCHEDULE.tournaments:
-            if t["start"] > now:
+            if t["start"] > now and not keep_all:
                 break
             started.append({"start": joust_utc(t["start"]), "end": joust_utc(t["end"]), "levelSet": t["levelSet"],
                             "leaderboard": t["leaderboard"], "crownSet": t["crownSet"],
                             "tournamentRewardKeys": list(t["tournamentRewardKeys"]),
-                            "progressiveRewardKeys": list(t["progressiveRewardKeys"]), "note": t["note"]})
-        rest = {k: v for k, v in table.items() if k not in ("keepStarted", "currentEnd")}
+                            "progressiveRewardKeys": list(t["progressiveRewardKeys"]), "note": t["note"],
+                            "plant": t.get("plant", "")})
+        rest = {k: v for k, v in table.items() if k not in ("keepStarted", "currentEnd", "currentPlant")}
         if "currentEnd" in table and started:
             started[-1]["end"] = table["currentEnd"]
+        if "currentPlant" in table and started:
+            running = max((i for i, t in enumerate(JOUST_SCHEDULE.tournaments) if t["start"] <= now), default=0)
+            started[min(running, len(started) - 1)]["plant"] = table["currentPlant"] or ""
         new_table = {"tournaments": started + list(rest.get("tournaments") or [])}
         if "repeat" in rest:
             new_table["repeat"] = rest["repeat"]
@@ -762,7 +1357,8 @@ def joust_dashboard(discord_id, p, people):
         board.append({"name": q["nameId"], "icon": people.icon(q), "crowns": q.get("crowns", 0)})
     end_left = joust_tournament(week)["end"] - joust_now()  # the game wants SECONDS LEFT
     return {"tournament": {"tournamentId": week + 1, "endTime": max(0, end_left)},
-            "position": position, "state": state, "leaderboard": board}
+            "position": position, "state": state, "leaderboard": board,
+            "forcedPlant": joust_tournament(week).get("plant", "")}
 
 
 def joust_live_matchmake(discord_id, name, league, seed):
@@ -933,7 +1529,8 @@ def joust_match(discord_id, p, people, live_pair=None):
                "league": q.get("league", p["league"]), "levelSeed": seed, "score": 0, "replay": ""}
         JOUST["matches"][match_id] = {"player": discord_id, "opponentId": opp_did, "levelSeed": seed,
                                       "liveRoom": room_id, "tournament": week, "ts": int(time.time())}
-        return {"matchId": match_id, "live": True, "rivalName": q.get("name", ""), "opponents": [opp]}
+        return {"matchId": match_id, "live": True, "rivalName": q.get("name", ""), "opponents": [opp],
+                "forcedPlant": joust_tournament(week).get("plant", "")}
     # A match left at once scores 0 and replays nothing: never an opponent.
     pool = [r for r in JOUST["replays"]
             if r["levelSeed"] == seed and r["player"] != discord_id and r.get("score", 0) > 0]
@@ -956,7 +1553,8 @@ def joust_match(discord_id, p, people, live_pair=None):
     cutoff = time.time() - 86400
     for mid in [m for m, v in JOUST["matches"].items() if v.get("ts", 0) < cutoff]:
         del JOUST["matches"][mid]
-    return {"matchId": match_id, "live": False, "opponents": [opp]}
+    return {"matchId": match_id, "live": False, "opponents": [opp],
+            "forcedPlant": joust_tournament(week).get("plant", "")}
 
 
 def joust_complete(discord_id, p, body, people):
@@ -1906,6 +2504,247 @@ def friends_tsv(me):
     return "".join(lines)
 
 
+ADMIN_PANEL_HTML = r"""<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Panel PvZ2Native</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Lilita+One&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#f4f6f3;--card:#fff;--fg:#1d2a1f;--mut:#5d6b60;--line:#d9e0da;--acc:#2f7d32;--acc2:#e8f3e8;--bad:#b3261e;--warn:#8a5a00}
+@media (prefers-color-scheme:dark){:root{--bg:#121813;--card:#1b241c;--fg:#e3ebe4;--mut:#9aa89c;--line:#2e3b30;--acc:#7cc47f;--acc2:#213323;--bad:#f2b8b5;--warn:#f0c674}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+header{padding:14px 16px;border-bottom:1px solid var(--line);display:flex;gap:12px;align-items:center;flex-wrap:wrap;background:var(--card)}
+header h1{font-size:18px;margin:0;flex:1}
+nav{display:flex;gap:4px;flex-wrap:wrap;padding:8px 16px;border-bottom:1px solid var(--line);background:var(--card)}
+nav button{background:none;border:0;padding:8px 12px;border-radius:8px;color:var(--mut);font:inherit;cursor:pointer}
+nav button.on{background:var(--acc2);color:var(--fg);font-weight:600}
+main{max-width:1100px;margin:0 auto;padding:16px}
+section{display:none}section.on{display:block}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-bottom:16px}
+.card h2{font-size:16px;margin:0 0 10px}
+table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:12px;color:var(--mut);font-weight:600}
+.scroll{overflow-x:auto}
+input,select,textarea{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px 8px;max-width:100%}
+textarea{width:100%;min-height:90px}textarea.code{font-family:ui-monospace,Consolas,monospace;font-size:12.5px;min-height:420px}
+button.b{background:var(--acc);color:#fff;border:0;border-radius:8px;padding:8px 14px;font:inherit;font-weight:600;cursor:pointer}
+@media (prefers-color-scheme:dark){button.b{color:#102012}}
+button.s{background:none;border:1px solid var(--line);color:var(--fg);border-radius:8px;padding:6px 10px;font:inherit;cursor:pointer}
+button.x{background:none;border:0;color:var(--bad);cursor:pointer;font:inherit}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:end;margin-bottom:10px}.row label{display:flex;flex-direction:column;gap:3px;font-size:13px;color:var(--mut)}
+.pill{display:inline-block;font-size:12px;padding:1px 8px;border-radius:99px;background:var(--acc2)}
+.pill.warn{color:var(--warn)}.pill.run{background:var(--acc);color:#fff}
+.msg{white-space:pre-wrap;font-size:13px;margin-top:8px}.msg.err{color:var(--bad)}.msg.ok{color:var(--acc)}
+.mut{color:var(--mut);font-size:13px}
+</style></head><body>
+<header><h1>Panel PvZ2Native</h1><span class="mut" id="who"></span>
+<input id="key" type="password" placeholder="Clave de admin" autocomplete="current-password"><button class="s" id="login">Entrar</button></header>
+<nav id="tabs"><button data-t="ev" class="on">Eventos de temporada</button><button data-t="bz">Batallaz</button><button data-t="nw">Noticias del menú</button><button data-t="cdn">Archivos CDN</button></nav>
+<main>
+<div id="gate" class="card">Escribe la clave de admin (el archivo <code>_admin_key</code> del servidor) y pulsa Entrar.</div>
+
+<section id="ev">
+ <div class="card"><h2>Eventos programados</h2><div class="scroll"><table id="evtab"></table></div><div class="mut">Cada día de un evento es el "evento del día" (Fiesta de piñatas). Los cambios llegan a los jugadores la próxima vez que abran el juego.</div></div>
+ <div class="card"><h2 id="evformtitle">Nuevo evento</h2>
+  <div class="row"><label>Versiones<span><label style="flex-direction:row;display:inline-flex;gap:4px"><input type="checkbox" id="v66" checked>6.6.1</label> <label style="flex-direction:row;display:inline-flex;gap:4px"><input type="checkbox" id="v45">4.5.2</label></span></label>
+  <label>Fiesta<select id="evhol"></select></label>
+  <label>Primer día (UTC)<input type="date" id="evstart"></label>
+  <label>Días<input type="number" id="evdays" min="1" max="120" value="14" style="width:80px"></label>
+  <label>Nota<input id="evnote" placeholder="opcional"></label>
+  <label>Planta del cartel del mapa<select id="evbanner"></select></label></div>
+  <div class="row"><label style="flex-direction:row;gap:6px;align-items:center"><input type="checkbox" id="evforce">Usar el arte de la fiesta aunque esté incompleto</label></div>
+  <div id="evart" class="mut"></div>
+  <div class="row" style="margin-top:10px"><button class="b" id="evsave">Guardar evento</button><button class="s" id="evcancel" style="display:none">Cancelar edición</button></div>
+  <div id="evmsg" class="msg"></div></div>
+</section>
+
+<section id="bz">
+ <div class="card"><h2>Calendario de torneos</h2><div class="scroll"><table id="bztab"></table></div><div class="mut" id="bzinfo"></div></div>
+ <div class="card"><h2>Cambiar los próximos torneos</h2>
+  <div class="mut">Los torneos ya empezados no se tocan. Opcionalmente termina antes (o más tarde) el torneo actual y añade torneos detrás; después, si quieres, sigue semanal.</div>
+  <div class="row" style="margin-top:10px"><label>El torneo actual termina (UTC, vacío = igual)<input type="datetime-local" id="bzend"></label>
+  <label>Planta obligatoria del torneo actual<select id="bzcurplant"></select></label></div>
+  <div id="bzrows"></div><button class="s" id="bzadd">+ Añadir torneo</button>
+  <div class="row" style="margin-top:10px"><label style="flex-direction:row;gap:6px;align-items:center"><input type="checkbox" id="bzweekly" checked>Después, torneos semanales (520)</label></div>
+  <div class="row"><button class="s" id="bztest">Comprobar</button><button class="b" id="bzsave">Guardar calendario</button></div>
+  <div id="bzmsg" class="msg"></div></div>
+</section>
+
+<section id="nw">
+ <div class="card"><h2>Cartel del menú principal (6.6.1 y 4.5.2)</h2>
+  <div class="mut">La imagen grande del menú principal. Puedes poner varias: se van turnando. El marco mide 1554×538 (casi 3 veces más ancho que alto).</div>
+  <div id="mbprev" style="display:flex;flex-wrap:wrap;gap:12px;margin:10px 0"></div>
+  <div class="row"><label>Encaje<select id="mbfit"><option value="stretch">Estirar (entera, sin fondo)</option><option value="contain">Imagen entera (con fondo)</option><option value="cover">Llenar el marco (recorta)</option></select></label>
+  <label>Fondo<select id="mbbg"><option value="blur">La propia imagen difuminada</option><option value="color">Color liso</option></select></label>
+  <label>Color<input type="color" id="mbcolor" value="#1d2a1f"></label>
+  <label style="flex-direction:row;gap:6px;align-items:center"><input type="checkbox" id="mbframe" checked>Marco blanco redondeado</label></div>
+  <div class="row"><label>Añadir imagen (PNG/JPG) — se le pone el texto de abajo<input type="file" id="mbfile" accept="image/png,image/jpeg"></label></div>
+  <h2 style="margin-top:16px">Texto dentro de la imagen</h2>
+  <div class="mut">El carrusel del juego no pone texto: va dibujado en la imagen. Escríbelo aquí y luego añade una imagen, o pulsa "Poner el texto de abajo" en una que ya esté. Se hace una versión en español y otra en inglés (para el resto de idiomas). Vacío = sin texto.</div>
+  <div class="row" style="margin-top:8px"><label style="flex:1">Título (español)<input id="mbt_es" style="width:100%"></label><label style="flex:1">Subtítulo (español)<input id="mbs_es" style="width:100%"></label></div>
+  <div class="row"><label style="flex:1">Título (inglés y resto)<input id="mbt_en" style="width:100%"></label><label style="flex:1">Subtítulo (inglés y resto)<input id="mbs_en" style="width:100%"></label></div>
+  <div class="row"><label>Color del título<input type="color" id="mbtcol" value="#ff4f6a"></label><label>Color del subtítulo<input type="color" id="mbscol" value="#ffffff"></label>
+  <label>Posición<select id="mbpos"><option value="tl">Arriba a la izquierda</option><option value="tc">Arriba al centro</option><option value="bl">Abajo a la izquierda</option><option value="bc">Abajo al centro</option></select></label></div>
+  <div class="row"><button class="b" id="mbtextall">Poner el texto en todas las imágenes</button></div>
+  <div class="row"><label>Cambiar cada (segundos)<input type="number" id="mbint" min="2" max="600" style="width:90px"></label><button class="s" id="mbsave">Guardar tiempo</button></div>
+  <div id="mbmsg" class="msg"></div></div>
+
+ <div class="card"><h2>Noticias y actualizaciones (6.6.1, en Ajustes)</h2>
+ <div class="row"><label style="flex-direction:row;gap:6px;align-items:center"><input type="checkbox" id="nwrel">Poner las notas de las versiones publicadas en GitHub (español e inglés)</label>
+ <label>Cuántas<input type="number" id="nwrelcount" min="1" max="20" style="width:70px"></label><button class="s" id="nwrelsave">Guardar y actualizar ahora</button></div>
+ <div class="mut" id="nwrelinfo"></div>
+ <h2 style="margin-top:16px">Noticias propias</h2><div id="nwrows"></div>
+ <div class="row"><button class="s" id="nwadd">+ Añadir noticia</button><button class="b" id="nwsave">Guardar noticias</button></div><div id="nwmsg" class="msg"></div></div>
+</section>
+
+<section id="cdn">
+ <div class="card"><h2>Archivos que el servidor sirve en lugar del OBB</h2><div class="scroll"><table id="cdntab"></table></div>
+ <div class="mut">"Automático" = lo escribe el panel (eventos, noticias); si lo editas aquí, el panel lo sobrescribirá en el próximo cambio.</div></div>
+ <div class="card"><h2>Editor</h2>
+  <div class="row"><label>Empezar desde el original<select id="cdnorig"><option value="">—</option></select></label><button class="s" id="cdnload">Cargar original</button>
+  <label>Guardar como<input id="cdnname" placeholder="liveconfig.json.6.6"></label></div>
+  <textarea class="code" id="cdntext" spellcheck="false"></textarea>
+  <div class="row" style="margin-top:8px"><button class="b" id="cdnsave">Guardar archivo</button></div><div id="cdnmsg" class="msg"></div></div>
+</section>
+</main>
+<script>
+const $=s=>document.querySelector(s);let KEY="",S=null,editing=null;
+try{KEY=sessionStorage.getItem("pvz2key")||""}catch(e){}
+const esc=s=>String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+async function api(path,opt){opt=opt||{};opt.headers=Object.assign({"X-Admin-Key":KEY},opt.headers||{});
+ const r=await fetch(path,opt);let j={};try{j=await r.json()}catch(e){j={ok:false,errors:["respuesta no válida ("+r.status+")"]}}
+ if(r.status==403){j.errors=["Clave incorrecta"]}return [r.status,j]}
+function msg(el,j,okText){const e=$(el);if(j.ok){e.className="msg ok";e.textContent=okText+((j.warnings&&j.warnings.length)?"\n"+j.warnings.join("\n"):"")+((j.problems&&j.problems.length)?"\n"+j.problems.join("\n"):"")}else{e.className="msg err";e.textContent=(j.errors||["Error"]).join("\n")}}
+document.querySelectorAll("#tabs button").forEach(b=>b.onclick=()=>{document.querySelectorAll("#tabs button").forEach(x=>x.classList.toggle("on",x==b));document.querySelectorAll("section").forEach(s=>s.classList.toggle("on",S&&s.id==b.dataset.t))});
+$("#login").onclick=()=>{KEY=$("#key").value.trim();try{sessionStorage.setItem("pvz2key",KEY)}catch(e){}load()};
+async function load(){const [c,j]=await api("/admin/api/state");if(!j.ok){$("#gate").textContent=(j.errors||["Error"]).join(" ");$("#gate").style.display="";return}
+ S=j;$("#gate").style.display="none";$("#key").style.display="none";$("#login").style.display="none";$("#who").textContent="Conectado";
+ const t=document.querySelector("#tabs button.on").dataset.t;document.querySelectorAll("section").forEach(s=>s.classList.toggle("on",s.id==t));
+ renderEvents();renderBz();renderNews();renderCdn()}
+// ---- events
+const verLabel=v=>v=="6.6"?"6.6.1":"4.5.2";
+function holidayOptions(){const vs=[];if($("#v66").checked)vs.push("6.6");if($("#v45").checked)vs.push("4.5");const H=S.events.holidays;
+ let names=null;vs.forEach(v=>{const n=(H[v]||[]).map(h=>h.name);names=names?names.filter(x=>n.includes(x)):n});names=names||[];
+ const cur=$("#evhol").value;$("#evhol").innerHTML=names.filter(n=>!n.endsWith("_bg")).map(n=>{const h=(H[vs[0]]||[]).find(x=>x.name==n);return '<option value="'+esc(n)+'">'+esc(h?h.label:n)+'</option>'}).join("");if(names.includes(cur))$("#evhol").value=cur;artInfo()}
+const BANNER_PLANTS={Ghost:"Chile fantasma",Jack:"Jack O'Lantern",WitchHazel:"Witch Hazel",FeastivusMissiletoe:"Missile Toe",FeastivusHolly:"Holly Barrier",FeastivusSapfling:"Sap-fling",FeastivusGargantuar:"Gargantuar navideño",FeastivusPiano:"Zombi pianista",FeastivusNewyear:"Año nuevo",EasterDandelion:"Diente de león",EasterEggbreaker:"Rompehuevos",ValentinesBloomingHeart:"Blooming Heart",ValentinesHotDate:"Hot Date",SummerNightsStrawburst:"Strawburst",SummerNightsExplodeONut:"Explode-o-nut",SummerNightsVasebreaker:"Rompejarrones",StpatrickCaulipower:"Caulipower",Parsnip:"Parsnip"};
+function bannerOptions(){const n=$("#evhol").value,v=$("#v66").checked?"6.6":"4.5",h=(S.events.holidays[v]||[]).find(x=>x.name==n),cur=$("#evbanner").value;
+ $("#evbanner").innerHTML='<option value="">Variada (la de cada día)</option>'+((h&&h.banners)||[]).map(b=>'<option value="'+esc(b)+'">'+esc(BANNER_PLANTS[b]||b.replace(/^(Feastivus|Easter|Valentines|SummerNights|Stpatrick|Birthday)/,"")||b)+'</option>').join("");
+ if([...$("#evbanner").options].some(o=>o.value==cur))$("#evbanner").value=cur}
+function artInfo(){bannerOptions();const n=$("#evhol").value,H=S.events.holidays,out=[];["6.6","4.5"].forEach(v=>{if(!$(v=="6.6"?"#v66":"#v45").checked)return;const h=(H[v]||[]).find(x=>x.name==n);if(!h)return;
+ out.push(verLabel(v)+": "+(h.artOk?"arte completo":"arte incompleto ("+h.art[0]+"/"+h.art[1]+" imágenes) → se verá con el banner y las piñatas genéricas")+" · "+h.templateDays+" días de niveles originales")});$("#evart").textContent=out.join("  |  ")}
+["#v66","#v45"].forEach(s=>$(s).onchange=holidayOptions);$("#evhol").onchange=artInfo;
+function renderEvents(){const E=S.events.events;const st={running:'<span class="pill run">en curso</span>',upcoming:'<span class="pill">próximo</span>',ended:'<span class="pill">terminado</span>'};
+ $("#evtab").innerHTML="<tr><th>Fiesta</th><th>Versiones</th><th>Desde</th><th>Hasta</th><th>Días</th><th>Estado</th><th>Nota</th><th></th></tr>"+(E.length?E.map(e=>{const h=(S.events.holidays[e.versions[0]]||[]).find(x=>x.name==e.holiday);
+ return "<tr><td>"+esc(h?h.label:e.holiday)+"</td><td>"+e.versions.map(verLabel).join(", ")+"</td><td>"+e.startUtc+"</td><td>"+e.endUtc+"</td><td>"+e.days+"</td><td>"+st[e.state]+"</td><td>"+esc(e.note)+'</td><td><button class="s" data-ed="'+esc(e.id)+'">Editar</button> <button class="x" data-del="'+esc(e.id)+'">Borrar</button></td></tr>'}).join(""):'<tr><td colspan="8" class="mut">No hay eventos: el juego no muestra ninguno.</td></tr>');
+ document.querySelectorAll("[data-del]").forEach(b=>b.onclick=async()=>{if(!confirm("¿Borrar este evento?"))return;const [c,j]=await api("/admin/api/events",{method:"POST",body:JSON.stringify({action:"delete",event:{id:b.dataset.del}})});msg("#evmsg",j,"Evento borrado.");if(j.ok){S.events=j;renderEvents();renderCdnSoon()}});
+ document.querySelectorAll("[data-ed]").forEach(b=>b.onclick=()=>{const e=S.events.events.find(x=>x.id==b.dataset.ed);editing=e.id;$("#v66").checked=e.versions.includes("6.6");$("#v45").checked=e.versions.includes("4.5");holidayOptions();$("#evhol").value=e.holiday;$("#evstart").value=e.startUtc;$("#evdays").value=e.days;$("#evnote").value=e.note;$("#evforce").checked=!!e.forceArt;artInfo();$("#evbanner").value=e.banner||"";$("#evformtitle").textContent="Editar evento";$("#evcancel").style.display=""});
+ if(!$("#evstart").value)$("#evstart").value=new Date().toISOString().slice(0,10);holidayOptions()}
+$("#evcancel").onclick=()=>{editing=null;$("#evformtitle").textContent="Nuevo evento";$("#evcancel").style.display="none"};
+$("#evsave").onclick=async()=>{const versions=[];if($("#v66").checked)versions.push("6.6");if($("#v45").checked)versions.push("4.5");
+ const ev={id:editing||undefined,versions,holiday:$("#evhol").value,start:$("#evstart").value,days:parseInt($("#evdays").value,10),note:$("#evnote").value,forceArt:$("#evforce").checked,banner:$("#evbanner").value};
+ const [c,j]=await api("/admin/api/events",{method:"POST",body:JSON.stringify({action:editing?"update":"add",event:ev})});msg("#evmsg",j,"Guardado. Los jugadores lo verán al abrir el juego.");if(j.ok){S.events=j;$("#evcancel").onclick();renderEvents();renderCdnSoon()}};
+// ---- battlez
+function lsOptions(sel){let o="";for(let i=1;i<=27;i++)o+='<option'+(i==sel?" selected":"")+'>'+i+'</option>';return o}
+function bzPlantEdit(id){const t=S.battlez.tournaments.find(x=>x.id==id),td=document.querySelector('[data-bzplant="'+id+'"]');
+ td.innerHTML='<select class="bzsel"><option value="">La del nivel</option>'+(S.battlez.plants||[]).map(p=>'<option'+(p==t.plant?" selected":"")+'>'+esc(p)+'</option>').join("")+'</select> <button class="b" style="padding:4px 10px">Guardar</button> <button class="x">Cancelar</button>';
+ const [sel,ok,no]=[td.querySelector("select"),td.querySelector(".b"),td.querySelector(".x")];no.onclick=()=>renderBz();
+ ok.onclick=async()=>{ok.disabled=true;const [c,j]=await api("/joust/admin/schedule",{method:"POST",body:JSON.stringify({setPlant:{id:id,plant:sel.value}})});
+  msg("#bzmsg",j,"Planta del torneo "+id+" guardada"+(t.state=="running"?": los jugadores la tendrán en su siguiente partida.":"."));if(j.ok){S.battlez=j}renderBz()}}
+function renderBz(){const B=S.battlez;const cur=(B.tournaments||[]).find(t=>t.state=="running");
+ $("#bzcurplant").innerHTML='<option value="=">Sin cambios ('+esc((cur&&cur.plant)||"la del nivel")+')</option><option value="">La del nivel</option>'+(B.plants||[]).map(p=>'<option>'+esc(p)+'</option>').join("");$("#bzinfo").textContent="Torneo actual: "+B.current+" · el calendario llega hasta "+B.lastEnds.slice(0,10)+(B.isDefault?" · calendario semanal por defecto":"");
+ $("#bztab").innerHTML="<tr><th>#</th><th>Estado</th><th>Inicio (UTC)</th><th>Fin (UTC)</th><th>Días</th><th>Nivel</th><th>Planta obligatoria</th><th>Liga</th><th>Coronas</th><th>Nota</th></tr>"+B.tournaments.map(t=>"<tr><td>"+t.id+"</td><td>"+({ended:"terminado",running:'<span class="pill run">en curso</span>',upcoming:"próximo"})[t.state]+"</td><td>"+t.start.replace("T"," ").slice(0,16)+"</td><td>"+t.end.replace("T"," ").slice(0,16)+"</td><td>"+t.days+"</td><td>"+t.levelSet+"</td><td data-bzplant=\""+t.id+"\">"+esc(t.plant||"la del nivel")+(t.state!="ended"?' <button class="s" style="padding:2px 8px;margin-left:6px" data-bzedit="'+t.id+'">Editar</button>':"")+"</td><td>"+t.leaderboard.replace("Leaderboard_","")+"</td><td>"+t.crownSet.replace("CrownSet_","")+"</td><td>"+esc(t.note)+"</td></tr>").join("");
+ document.querySelectorAll("[data-bzedit]").forEach(b=>b.onclick=()=>bzPlantEdit(+b.dataset.bzedit))}
+$("#bzadd").onclick=()=>{const d=document.createElement("div");d.className="row";d.innerHTML='<label>Días<input type="number" min="0.1" step="0.5" value="3" style="width:80px" class="bd"></label><label>Nivel (LevelSet)<select class="bl">'+lsOptions(1)+'</select></label><label>Planta obligatoria<select class="bp"><option value="">La del nivel</option>'+(S.battlez.plants||[]).map(p=>'<option>'+esc(p)+'</option>').join("")+'</select></label><label>Liga<select class="bb"><option>Leaderboard_Normal</option><option>Leaderboard_Fast</option><option>Leaderboard_Playtest</option></select></label><label>Coronas<select class="bc"><option>CrownSet_Normal</option><option>CrownSet_High</option></select></label><label>Nota<input class="bn"></label><button class="x">Quitar</button>';d.querySelector("button").onclick=()=>d.remove();$("#bzrows").appendChild(d)};
+function bzBody(){const b={keepStarted:true,tournaments:[]};const e=$("#bzend").value;if(e)b.currentEnd=e+":00Z";if($("#bzcurplant").value!="=")b.currentPlant=$("#bzcurplant").value;
+ document.querySelectorAll("#bzrows .row").forEach(r=>b.tournaments.push({length:Math.round(parseFloat(r.querySelector(".bd").value)*86400),levelSet:parseInt(r.querySelector(".bl").value,10),leaderboard:r.querySelector(".bb").value,crownSet:r.querySelector(".bc").value,note:r.querySelector(".bn").value,plant:r.querySelector(".bp").value}));
+ if($("#bzweekly").checked)b.repeat={length:"7d",count:520};return b}
+async function bzSend(dry){const [c,j]=await api("/joust/admin/schedule"+(dry?"?dryRun=1":""),{method:"POST",body:JSON.stringify(bzBody())});msg("#bzmsg",j,dry?"Correcto (no guardado).":"Calendario guardado. Los jugadores lo verán al reiniciar el juego.");if(j.ok&&!dry){S.battlez=j;renderBz();$("#bzrows").innerHTML="";$("#bzend").value=""}}
+$("#bztest").onclick=()=>bzSend(true);$("#bzsave").onclick=()=>bzSend(false);
+// ---- news
+function newsRow(n){const d=document.createElement("div");d.className="card";d.style.background="var(--bg)";n=n||{date:new Date().toISOString().slice(0,10),es:"",en:"",icon:"IMAGE_UI_MAINMENU_MM_NEWSICON"};
+ d.innerHTML='<div class="row"><label>Fecha<input type="date" class="nd" value="'+esc(n.date)+'"></label><label>Icono (id de imagen del juego)<input class="ni" value="'+esc(n.icon)+'" style="min-width:280px"></label><button class="x">Quitar</button></div><div class="row"><label style="flex:1">Imagen propia (dirección)<input class="nb" value="'+esc(n.banner||"")+'" placeholder="sube una imagen o pega su dirección" style="width:100%"></label><label>Subir PNG/JPG<input type="file" class="nf" accept="image/png,image/jpeg"></label></div><div class="nprev"></div><label class="mut">Texto en español<textarea class="ne">'+esc(n.es)+'</textarea></label><label class="mut">Texto en inglés (resto de idiomas)<textarea class="nn">'+esc(n.en)+'</textarea></label>';
+ d.querySelector("button").onclick=()=>d.remove();
+ const prev=()=>{const u=d.querySelector(".nb").value;d.querySelector(".nprev").innerHTML=u?'<img src="'+esc(u)+'" style="max-width:100%;max-height:160px;border-radius:8px;margin:4px 0 8px">':""};
+ d.querySelector(".nb").oninput=prev;prev();
+ d.querySelector(".nf").onchange=async ev=>{const f=ev.target.files[0];if(!f)return;const [c,j]=await api("/admin/api/image/"+encodeURIComponent(f.name),{method:"POST",body:f,headers:{"Content-Type":f.type}});
+  if(j.ok){d.querySelector(".nb").value=j.image.url;prev();S.cdn=j}else msg("#nwmsg",j,"")};
+ $("#nwrows").appendChild(d)}
+function renderBanner(){const M=S.cdn.menuBanner;
+ $("#mbprev").innerHTML=M.images.length?M.images.map((im,i)=>'<div style="width:300px"><div style="width:100%;aspect-ratio:1554/538;border-radius:8px;background:#000 url('+esc(im.url)+') center/100% 100%"></div>'+(im.en?'<span class="pill">+ versión en inglés</span>':'')+'<div class="row" style="margin:4px 0 0"><label>Al pulsarlo<select data-mbact="'+i+'">'+M.actions.map(a=>'<option value="'+esc(a)+'"'+(a==im.action?" selected":"")+'>'+esc(({"":"Nada","deeplink:joust":"Ir a Batallaz","deeplink:quests":"Ir a las misiones"})[a]||a.replace("deeplink:","Ir al mundo "))+'</option>').join("")+'</select></label>'+(i?'<button class="s" data-mbup="'+i+'">◀ Antes</button>':'')+'<button class="s" data-mbtext="'+i+'">Poner el texto de abajo</button><button class="x" data-mbdel="'+i+'">Quitar</button></div></div>').join(""):'<span class="mut">Ahora se ve el cartel del juego.</span>';
+ $("#mbint").value=M.interval;
+ document.querySelectorAll("[data-mbdel]").forEach(b=>b.onclick=async()=>{if(!confirm("¿Quitar esta imagen del cartel?"))return;const [c,j]=await api("/admin/api/menu-banner-delete/"+b.dataset.mbdel,{method:"POST"});msg("#mbmsg",j,"Imagen quitada.");if(j.ok){S.cdn=j;renderBanner();renderCdn()}});
+ document.querySelectorAll("[data-mbact]").forEach(s=>s.onchange=async()=>{const [c,j]=await api("/admin/api/menu-banner-action/"+s.dataset.mbact,{method:"POST",body:JSON.stringify({action:s.value})});msg("#mbmsg",j,"Acción guardada.");if(j.ok){S.cdn=j}});
+ document.querySelectorAll("[data-mbtext]").forEach(b=>b.onclick=async()=>{const i=+b.dataset.mbtext;b.disabled=true;
+  try{const r=await fetch("/admin/api/menu-banner-src/"+i,{headers:{"X-Admin-Key":KEY}});if(!r.ok)throw 0;const src=await r.blob();
+   const im=S.cdn.menuBanner.images[i];const j=await uploadComposed(src,i,!im.src||im.srcComposed);msg("#mbmsg",j,"Texto puesto en la imagen "+(i+1)+".");if(j.ok){S.cdn=j;renderBanner();renderCdn()}}
+  catch(e){msg("#mbmsg",{ok:false,errors:["No se pudo rehacer la imagen"]},"")}b.disabled=false});
+ document.querySelectorAll("[data-mbup]").forEach(b=>b.onclick=async()=>{const [c,j]=await api("/admin/api/menu-banner-up/"+b.dataset.mbup,{method:"POST"});if(j.ok){S.cdn=j;renderBanner()}})}
+$("#mbsave").onclick=async()=>{const [c,j]=await api("/admin/api/menu-banner-config",{method:"POST",body:JSON.stringify({interval:parseInt($("#mbint").value,10)||8,texts:{on:false}})});msg("#mbmsg",j,"Guardado.");if(j.ok){S.cdn=j;renderBanner()}};
+// Title and subtitle drawn into the picture, in a chunky font with a dark outline like the game's banners.
+function fitFont(g,text,size,maxW,family){let s=size;do{g.font=s+"px "+family;if(g.measureText(text).width<=maxW)break;s-=2}while(s>18);return s}
+let GAME_FONT=null;
+async function gameFont(){if(GAME_FONT!==null)return GAME_FONT;GAME_FONT=false;
+ try{const r=await fetch("/admin/api/font/menu",{headers:{"X-Admin-Key":KEY}});if(r.ok){const f=new FontFace("PvZ2Menu",await r.arrayBuffer());await f.load();document.fonts.add(f);GAME_FONT=true}}catch(e){}
+ return GAME_FONT}
+function drawTexts(g,W,H,title,sub){const fam=(GAME_FONT?'"PvZ2Menu", ':'')+'"Lilita One", "Arial Black", sans-serif',pad=44,pos=$("#mbpos").value,center=pos[1]=="c",maxW=W-pad*2;
+ g.textAlign=center?"center":"left";g.textBaseline="alphabetic";g.lineJoin="round";const x=center?W/2:pad;
+ const ts=title?fitFont(g,title,96,maxW,fam):0,ss=sub?fitFont(g,sub,54,maxW,fam):0;
+ let y=pos[0]=="t"?pad+ts*0.85:H-pad-(sub?ss*1.15:0);
+ const line=(t,size,col,yy)=>{g.font=size+"px "+fam;g.lineWidth=Math.max(6,size*0.16);g.strokeStyle="#2a0f14";g.strokeText(t,x,yy);g.fillStyle=col;g.fillText(t,x,yy)};
+ if(title)line(title,ts,$("#mbtcol").value,y);if(sub)line(sub,ss,$("#mbscol").value,title?y+ss*1.25:(pos[0]=="t"?pad+ss*0.85:H-pad))}
+// Each picture is composed here at the game's own 1554x538 (PNG, so the frame's rounded corners stay clear).
+function rrect(g,x,y,w,h,r){g.beginPath();g.moveTo(x+r,y);g.arcTo(x+w,y,x+w,y+h,r);g.arcTo(x+w,y+h,x,y+h,r);g.arcTo(x,y+h,x,y,r);g.arcTo(x,y,x+w,y,r);g.closePath()}
+async function composeBanner(f,title,sub){await gameFont();try{await document.fonts.load('96px "Lilita One"')}catch(e){}const img=await new Promise((ok,ko)=>{const i=new Image();i.onload=()=>ok(i);i.onerror=ko;i.src=URL.createObjectURL(f)});
+ const W=1554,H=538,cv=document.createElement("canvas");cv.width=W;cv.height=H;const g=cv.getContext("2d");const iw=img.naturalWidth,ih=img.naturalHeight;
+ const cover=Math.max(W/iw,H/ih),fit=Math.min(W/iw,H/ih),frame=$("#mbframe").checked,R=26,B=9;
+ if(frame){rrect(g,0,0,W,H,R);g.save();g.clip()}
+ if($("#mbfit").value=="stretch"){g.drawImage(img,0,0,W,H)}
+ else if($("#mbfit").value=="cover"){g.drawImage(img,(W-iw*cover)/2,(H-ih*cover)/2,iw*cover,ih*cover)}
+ else{if($("#mbbg").value=="blur"){g.filter="blur(40px) brightness(0.75)";g.drawImage(img,(W-iw*cover*1.1)/2,(H-ih*cover*1.1)/2,iw*cover*1.1,ih*cover*1.1);g.filter="none"}else{g.fillStyle=$("#mbcolor").value;g.fillRect(0,0,W,H)}
+  g.drawImage(img,(W-iw*fit)/2,(H-ih*fit)/2,iw*fit,ih*fit)}
+ if(title||sub)drawTexts(g,W,H,title||"",sub||"");
+ if(frame){g.restore();rrect(g,B/2,B/2,W-B,H-B,R-B/2);g.lineWidth=B;g.strokeStyle="#fff";g.stroke()}
+ return await new Promise(ok=>cv.toBlob(ok,"image/png"))}
+// Composes the Spanish (and, with English text, the English) picture from `src` and stores it in slot `slot`
+// (null = a new picture). `asIs`: the source is an already composed picture (no original kept) -- stretch it
+// back over the frame and draw no second frame.
+async function uploadComposed(src,slot,asIs){const te=$("#mbt_es").value.trim(),se=$("#mbs_es").value.trim(),tn=$("#mbt_en").value.trim(),sn=$("#mbs_en").value.trim();
+ const fit=$("#mbfit").value,frame=$("#mbframe").checked;if(asIs){$("#mbfit").value="stretch";$("#mbframe").checked=false}
+ let es,en=null;try{es=await composeBanner(src,te,se);if((tn||sn)&&(tn!=te||sn!=se))en=await composeBanner(src,tn,sn)}finally{$("#mbfit").value=fit;$("#mbframe").checked=frame}
+ let c,j;if(slot==null){[c,j]=await api("/admin/api/menu-banner",{method:"POST",body:es,headers:{"Content-Type":"image/png"}});if(!j.ok)return j;slot=j.menuBanner.images.length-1;
+  if(!asIs)[c,j]=await api("/admin/api/menu-banner-src/"+slot,{method:"POST",body:src,headers:{"Content-Type":src.type||"image/png"}})}
+ else{if(asIs&&!S.cdn.menuBanner.images[slot].src){[c,j]=await api("/admin/api/menu-banner-src/"+slot+"?composed=1",{method:"POST",body:src,headers:{"Content-Type":src.type||"image/png"}});if(!j.ok)return j}
+  [c,j]=await api("/admin/api/menu-banner-replace/"+slot,{method:"POST",body:es,headers:{"Content-Type":"image/png"}});if(!j.ok)return j}
+ if(en)[c,j]=await api("/admin/api/menu-banner-en/"+slot,{method:"POST",body:en,headers:{"Content-Type":"image/png"}});return j}
+$("#mbtextall").onclick=async()=>{const b=$("#mbtextall"),n=S.cdn.menuBanner.images.length;if(!n){msg("#mbmsg",{ok:false,errors:["Primero añade una imagen"]},"");return}b.disabled=true;let j={ok:true};
+ for(let i=0;i<n&&j.ok;i++){$("#mbmsg").className="msg";$("#mbmsg").textContent="Imagen "+(i+1)+" de "+n+"...";
+  try{const r=await fetch("/admin/api/menu-banner-src/"+i,{headers:{"X-Admin-Key":KEY}});if(!r.ok)throw 0;const im=S.cdn.menuBanner.images[i];j=await uploadComposed(await r.blob(),i,!im.src||im.srcComposed);if(j.ok)S.cdn=j}catch(e){j={ok:false,errors:["No se pudo rehacer la imagen "+(i+1)]}}}
+ msg("#mbmsg",j,"Texto puesto en "+n+(n==1?" imagen.":" imágenes."));renderBanner();renderCdn();b.disabled=false};
+$("#mbfile").onchange=async ev=>{const src=ev.target.files[0];if(!src)return;let j;
+ try{j=await uploadComposed(src,null,false)}catch(e){msg("#mbmsg",{ok:false,errors:["No se pudo leer la imagen"]},"");return}
+ msg("#mbmsg",j,"Imagen añadida.");if(j.ok){S.cdn=j;renderBanner();renderCdn()}ev.target.value=""};
+function renderNews(){renderBanner();const R=S.newsReleases||{};$("#nwrel").checked=!!R.on;$("#nwrelcount").value=R.count||5;
+ $("#nwrelinfo").textContent=R.fetched?("Leído de GitHub: "+R.fetched.replace("T"," ").slice(0,16)+" UTC · "+(R.latest||[]).join(" · ")):"Se comprueba GitHub cada hora.";$("#nwrows").innerHTML="";(S.news||[]).forEach(newsRow);if(!S.news.length)$("#nwrows").innerHTML='<div class="mut" id="nwnone">No hay noticias.</div>'}
+$("#nwadd").onclick=()=>{const n=$("#nwnone");if(n)n.remove();newsRow()};
+$("#nwrelsave").onclick=async()=>{const [c,j]=await api("/admin/api/news",{method:"POST",body:JSON.stringify({releases:{on:$("#nwrel").checked,count:parseInt($("#nwrelcount").value,10)||5,refresh:true}})});
+ msg("#nwmsg",j,"Noticias de las versiones actualizadas.");if(j.ok){S.news=j.news;S.newsReleases=j.releases;renderNews();renderCdnSoon()}};
+$("#nwsave").onclick=async()=>{const news=[...document.querySelectorAll("#nwrows .card")].map(d=>({date:d.querySelector(".nd").value,icon:d.querySelector(".ni").value,es:d.querySelector(".ne").value,en:d.querySelector(".nn").value,banner:d.querySelector(".nb").value}));
+ const [c,j]=await api("/admin/api/news",{method:"POST",body:JSON.stringify({news})});msg("#nwmsg",j,"Noticias guardadas.");if(j.ok){S.news=j.news;S.newsReleases=j.releases;renderNews();renderCdnSoon()}};
+// ---- cdn
+async function renderCdnSoon(){const [c,j]=await api("/admin/api/state");if(j.ok){S.cdn=j.cdn;renderCdn()}}
+function renderCdn(){const C=S.cdn;$("#cdntab").innerHTML="<tr><th>Archivo</th><th>Tamaño</th><th></th><th></th></tr>"+(C.files.length?C.files.map(f=>"<tr><td>"+esc(f.name)+"</td><td>"+(f.size/1024).toFixed(1)+" KB</td><td>"+(f.managed?'<span class="pill">automático</span>':"")+'</td><td><button class="s" data-open="'+esc(f.name)+'">Abrir</button> <button class="x" data-rm="'+esc(f.name)+'">Borrar</button></td></tr>').join(""):'<tr><td colspan="4" class="mut">Ninguno: el juego usa los del OBB.</td></tr>');
+ $("#cdnorig").innerHTML='<option value="">—</option>'+C.originals.map(n=>'<option>'+esc(n)+'</option>').join("");
+ document.querySelectorAll("[data-open]").forEach(b=>b.onclick=()=>openFile("/admin/api/cdn/"+b.dataset.open,b.dataset.open));
+ document.querySelectorAll("[data-rm]").forEach(b=>b.onclick=async()=>{if(!confirm("¿Borrar "+b.dataset.rm+"? El juego volverá a usar el del OBB."))return;const [c,j]=await api("/admin/api/cdn-delete/"+b.dataset.rm,{method:"POST"});msg("#cdnmsg",j,"Borrado.");if(j.ok){S.cdn=j;renderCdn()}})}
+async function openFile(url,name){const [c,j]=await api(url);if(!j.ok){msg("#cdnmsg",j,"");return}$("#cdnname").value=name;
+ if(j.binary){$("#cdntext").value="";msg("#cdnmsg",{ok:false,errors:["Este archivo está en RTON (binario, "+j.size+" bytes): carga su original para editarlo como texto."]},"")}else{$("#cdntext").value=j.text;$("#cdnmsg").textContent=""}}
+$("#cdnload").onclick=()=>{const n=$("#cdnorig").value;if(n)openFile("/admin/api/original/"+n,n)};
+$("#cdnsave").onclick=async()=>{const n=$("#cdnname").value.trim().toLowerCase();if(!n)return;const [c,j]=await api("/admin/api/cdn/"+n,{method:"POST",body:$("#cdntext").value,headers:{"Content-Type":"application/json"}});msg("#cdnmsg",j,"Guardado: los jugadores lo recibirán al abrir el juego.");if(j.ok){S.cdn=j;renderCdn()}};
+if(KEY)load();
+</script></body></html>
+"""
+
+
 class SaveHandler(BaseHTTPRequestHandler):
     def _client_ip(self):
         cf_ip = self.headers.get("CF-Connecting-IP")
@@ -2061,9 +2900,224 @@ class SaveHandler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def _draper(self, path, body):
+        """Stand-in for draper.popcap.com (the port forwards it here): the main menu carousel; anything else
+        is "not found", which the game treats as Draper being unreachable, as before."""
+        if not self._check_rate_limit("joust", JOUST_RATE_MAX_REQ):
+            self._send_json(429, {"error": "rate_limit_exceeded"})
+            return
+        if path.endswith("/menu_carousel"):
+            self._send_json(200, draper_carousel(path, body))
+            return
+        self._send_json(404, {"error": "not_found"})
+
     def do_POST(self):
         if self.path.startswith("/joust/v1/"):
             self._joust("POST")
+            return
+        if self.path.split("?", 1)[0].startswith("/draper/"):
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            body = self.rfile.read(min(max(length, 0), 65536)) if length > 0 else b""
+            self._draper(self.path.split("?", 1)[0].rstrip("/"), body)
+            return
+        if self.path.split("?", 1)[0].startswith("/admin/api/"):
+            # The panel's changes: events, news, CDN files (save / delete).
+            if not self._admin_ok():
+                return
+            what = self.path.split("?", 1)[0][len("/admin/api/"):]
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            if length < 0 or length > CDN_MAX_BYTES:
+                self._send_json(413, {"ok": False, "errors": ["too big"]})
+                return
+            raw = self.rfile.read(length) if length else b""
+            if what == "menu-banner" or what.startswith("menu-banner-"):
+                # The main menu banner (both versions): pictures shown in turn plus the two lines of text; the
+                # port reads cdn/menu_banner.txt and the pictures it lists.
+                with EVENTS_LOCK:
+                    cfg = menu_banner_load()
+                    if what == "menu-banner":
+                        if not cdn_image_type(raw) or len(raw) > CDN_IMG_MAX:
+                            self._send_json(400, {"ok": False, "errors": ["only PNG or JPG images up to 4 MB"]})
+                            return
+                        if len(cfg["images"]) >= MENU_BANNER_MAX_PICTURES:
+                            self._send_json(400, {"ok": False, "errors": ["at most %d pictures" % MENU_BANNER_MAX_PICTURES]})
+                            return
+                        name = "menu_banner_%d.img" % int(time.time() * 1000)
+                        os.makedirs(CDN_DIR, exist_ok=True)
+                        with open(os.path.join(CDN_DIR, name) + ".tmp", "wb") as f:
+                            f.write(raw)
+                        os.replace(os.path.join(CDN_DIR, name) + ".tmp", os.path.join(CDN_DIR, name))
+                        cfg["images"].append(name)
+                    elif what.startswith("menu-banner-src/") or what.startswith("menu-banner-replace/"):
+                        # src: the picture as uploaded (no text), kept unserved in cdn/_src/ so the text can be
+                        # redrawn later; replace: a new composed picture for slot i (new name: no stale caches).
+                        try:
+                            i = int(what.rsplit("/", 1)[1])
+                            name = cfg["images"][i]
+                        except (ValueError, IndexError):
+                            self._send_json(400, {"ok": False, "errors": ["no such picture"]})
+                            return
+                        if not cdn_image_type(raw) or len(raw) > CDN_IMG_MAX:
+                            self._send_json(400, {"ok": False, "errors": ["only PNG or JPG images up to 4 MB"]})
+                            return
+                        src_dir = os.path.join(CDN_DIR, "_src")
+                        os.makedirs(src_dir, exist_ok=True)
+                        if what.startswith("menu-banner-src/"):
+                            with open(os.path.join(src_dir, name), "wb") as f:
+                                f.write(raw)
+                            marker = os.path.join(src_dir, name + ".composed")
+                            if self._query().get("composed", [""])[0] == "1":
+                                open(marker, "w").close()
+                            elif os.path.isfile(marker):
+                                os.remove(marker)
+                        else:
+                            new = "menu_banner_%d.img" % int(time.time() * 1000)
+                            with open(os.path.join(CDN_DIR, new) + ".tmp", "wb") as f:
+                                f.write(raw)
+                            os.replace(os.path.join(CDN_DIR, new) + ".tmp", os.path.join(CDN_DIR, new))
+                            cfg["images"][i] = new
+                            for key in ("actions", "en"):
+                                if name in (cfg.get(key) or {}):
+                                    cfg[key][new] = cfg[key].pop(name)
+                            for ext in ("", ".composed"):
+                                if os.path.isfile(os.path.join(src_dir, name + ext)):
+                                    os.replace(os.path.join(src_dir, name + ext), os.path.join(src_dir, new + ext))
+                            if os.path.isfile(os.path.join(CDN_DIR, name)):
+                                os.remove(os.path.join(CDN_DIR, name))
+                    elif what.startswith("menu-banner-en/"):
+                        try:
+                            i = int(what.rsplit("/", 1)[1])
+                            name = cfg["images"][i]
+                        except (ValueError, IndexError):
+                            self._send_json(400, {"ok": False, "errors": ["no such picture"]})
+                            return
+                        if not cdn_image_type(raw) or len(raw) > CDN_IMG_MAX:
+                            self._send_json(400, {"ok": False, "errors": ["only PNG or JPG images up to 4 MB"]})
+                            return
+                        old = (cfg.get("en") or {}).get(name)
+                        en_name = "menu_banner_%d_en.img" % int(time.time() * 1000)
+                        with open(os.path.join(CDN_DIR, en_name) + ".tmp", "wb") as f:
+                            f.write(raw)
+                        os.replace(os.path.join(CDN_DIR, en_name) + ".tmp", os.path.join(CDN_DIR, en_name))
+                        cfg.setdefault("en", {})[name] = en_name
+                        if old and os.path.isfile(os.path.join(CDN_DIR, old)):
+                            os.remove(os.path.join(CDN_DIR, old))
+                    elif what.startswith("menu-banner-delete/") or what.startswith("menu-banner-up/"):
+                        try:
+                            i = int(what.rsplit("/", 1)[1])
+                            name = cfg["images"][i]
+                        except (ValueError, IndexError):
+                            self._send_json(400, {"ok": False, "errors": ["no such picture"]})
+                            return
+                        if what.startswith("menu-banner-delete/"):
+                            cfg["images"].pop(i)
+                            for n in (name, (cfg.get("en") or {}).pop(name, None), os.path.join("_src", name),
+                                      os.path.join("_src", name + ".composed")):
+                                if n and os.path.isfile(os.path.join(CDN_DIR, n)):
+                                    os.remove(os.path.join(CDN_DIR, n))
+                        elif i > 0:
+                            cfg["images"][i - 1], cfg["images"][i] = cfg["images"][i], cfg["images"][i - 1]
+                    elif what.startswith("menu-banner-action/"):
+                        try:
+                            i = int(what.rsplit("/", 1)[1])
+                            name = cfg["images"][i]
+                            act = json.loads(raw.decode("utf-8") or "{}").get("action", "")
+                        except Exception:
+                            self._send_json(400, {"ok": False, "errors": ["no such picture"]})
+                            return
+                        if act not in DRAPER_ACTIONS:
+                            self._send_json(400, {"ok": False, "errors": ["unknown action"]})
+                            return
+                        cfg.setdefault("actions", {})[name] = act
+                    elif what == "menu-banner-config":
+                        try:
+                            body = json.loads(raw.decode("utf-8") or "{}")
+                            cfg["interval"] = max(2, min(600, int(body.get("interval", cfg["interval"]))))
+                        except Exception:
+                            self._send_json(400, {"ok": False, "errors": ["invalid settings"]})
+                            return
+                        t = body.get("texts") or {}
+                        texts = {"on": bool(t.get("on"))}
+                        errors = []
+                        for lang, room in MENU_BANNER_TEXT_ROOM.items():
+                            a, b = str(t.get("title_" + lang, ""))[:300], str(t.get("subtitle_" + lang, ""))[:300]
+                            texts["title_" + lang], texts["subtitle_" + lang] = a, b
+                            if texts["on"] and len((a + b).encode("utf-16-le")) // 2 > room:
+                                errors.append("%s: the two lines may have %d characters together (now %d)"
+                                              % (lang, room, len((a + b).encode("utf-16-le")) // 2))
+                        if errors:
+                            self._send_json(400, {"ok": False, "errors": errors})
+                            return
+                        cfg["texts"] = texts
+                    else:
+                        self._send_json(404, {"ok": False, "errors": ["unknown"]})
+                        return
+                    menu_banner_save(cfg)
+                self._send_json(200, {"ok": True} | cdn_admin_list())
+                return
+            if what.startswith("image/") or what.startswith("image-delete/"):
+                kind, name = what.split("/", 1)
+                name = re.sub(r"[^a-z0-9_.-]+", "_", urllib.parse.unquote(name).lower()).strip("_.")[:80]
+                base = name.rsplit(".", 1)[0] or "imagen"
+                if kind == "image-delete":
+                    if CDN_NAME_RE.match(name) and os.path.isfile(os.path.join(CDN_IMG_DIR, name)):
+                        os.remove(os.path.join(CDN_IMG_DIR, name))
+                    self._send_json(200, {"ok": True} | cdn_admin_list())
+                    return
+                t = cdn_image_type(raw)
+                if not t or len(raw) > CDN_IMG_MAX:
+                    self._send_json(400, {"ok": False, "errors": ["only PNG or JPG images up to 4 MB"]})
+                    return
+                name = "%s.%s" % (base, t[0])
+                if not CDN_NAME_RE.match(name):
+                    name = "imagen_%d.%s" % (int(time.time()), t[0])
+                os.makedirs(CDN_IMG_DIR, exist_ok=True)
+                with open(os.path.join(CDN_IMG_DIR, name) + ".tmp", "wb") as f:
+                    f.write(raw)
+                os.replace(os.path.join(CDN_IMG_DIR, name) + ".tmp", os.path.join(CDN_IMG_DIR, name))
+                self._send_json(200, {"ok": True, "image": {"name": name, "url": PUBLIC_BASE_URL + "/cdn/img/" + name}}
+                                | cdn_admin_list())
+                return
+            if what.startswith("cdn/") or what.startswith("cdn-delete/"):
+                kind, name = what.split("/", 1)
+                name = name.lower()
+                if not CDN_NAME_RE.match(name) or name.startswith("joust_schedule.json"):
+                    self._send_json(400, {"ok": False, "errors": ["bad name"]})
+                    return
+                fpath = os.path.join(CDN_DIR, name)
+                if kind == "cdn-delete":
+                    if os.path.isfile(fpath):
+                        os.remove(fpath)
+                    self._send_json(200, {"ok": True} | cdn_admin_list())
+                    return
+                if raw[:4] != b"RTON":
+                    try:
+                        json.loads(raw.decode("utf-8"))
+                    except Exception as ex:
+                        self._send_json(400, {"ok": False, "errors": ["not valid JSON: %s" % ex]})
+                        return
+                os.makedirs(CDN_DIR, exist_ok=True)
+                if os.path.isfile(fpath):
+                    os.makedirs(os.path.join(CDN_DIR, "_backup"), exist_ok=True)
+                    shutil.copyfile(fpath, os.path.join(CDN_DIR, "_backup", "%s.%s" % (
+                        name, time.strftime("%Y%m%d-%H%M%S", time.gmtime()))))
+                with open(fpath + ".tmp", "wb") as f:
+                    f.write(raw)
+                os.replace(fpath + ".tmp", fpath)
+                self._send_json(200, {"ok": True} | cdn_admin_list())
+                return
+            try:
+                body = json.loads(raw.decode("utf-8") or "{}")
+            except Exception as ex:
+                self._send_json(400, {"ok": False, "errors": ["invalid JSON: %s" % ex]})
+                return
+            if what == "events":
+                code, out = events_change(body)
+            elif what == "news":
+                code, out = news_save(body)
+            else:
+                code, out = 404, {"ok": False, "errors": ["unknown"]}
+            self._send_json(code, out)
             return
         if self.path.split("?", 1)[0].rstrip("/") == "/joust/admin/schedule":
             # Admin: replaces the Battlez calendar (body = the table; {"useDefault": true} = back to the
@@ -2175,12 +3229,106 @@ class SaveHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if path.startswith("/draper/"):
+            self._draper(path, b"")
+            return
+        if path in ("/admin", "/panel"):
+            # The owner's panel (the page itself asks for the admin key; every call it makes needs it).
+            self._send_html(ADMIN_PANEL_HTML)
+            return
+        if path.startswith("/admin/api/"):
+            if not self._admin_ok():
+                return
+            what = path[len("/admin/api/"):]
+            if what == "state":
+                with EVENTS_LOCK:
+                    nv = news_view()
+                    out = {"ok": True, "events": events_view(), "news": nv["news"], "newsReleases": nv["releases"],
+                           "cdn": cdn_admin_list()}
+                with JOUST_LOCK:
+                    out["battlez"] = joust_schedule_view(JOUST_SCHEDULE)
+                self._send_json(200, out)
+                return
+            if what == "font/menu":
+                # The game's own banner font (taken from the owner's OBB): only for the panel, behind the key,
+                # never served in public. <data dir>/_fonts/menu.ttf; absent = the panel falls back to Lilita One.
+                try:
+                    with open(os.path.join(DATA_DIR, "_fonts", "menu.ttf"), "rb") as f:
+                        raw = f.read()
+                except OSError:
+                    self._send_json(404, {"ok": False, "errors": ["no font"]})
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "font/ttf")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "private, max-age=3600")
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            if what.startswith("menu-banner-src/"):
+                cfg = menu_banner_load()
+                try:
+                    name = cfg["images"][int(what.rsplit("/", 1)[1])]
+                except (ValueError, IndexError):
+                    self._send_json(404, {"ok": False, "errors": ["no such picture"]})
+                    return
+                path_src = os.path.join(CDN_DIR, "_src", name)
+                try:
+                    with open(path_src if os.path.isfile(path_src) else os.path.join(CDN_DIR, name), "rb") as f:
+                        raw = f.read()
+                except OSError:
+                    self._send_json(404, {"ok": False, "errors": ["not found"]})
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", (cdn_image_type(raw) or (None, "application/octet-stream"))[1])
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            if what.startswith("cdn/") or what.startswith("original/"):
+                kind, name = what.split("/", 1)
+                name = name.lower()
+                if not CDN_NAME_RE.match(name):
+                    self._send_json(400, {"ok": False, "errors": ["bad name"]})
+                    return
+                fpath = os.path.join(CDN_DIR, name) if kind == "cdn" else os.path.join(CDN_DIR, "originales", name + ".txt")
+                try:
+                    with open(fpath, "rb") as f:
+                        raw = f.read()
+                except OSError:
+                    self._send_json(404, {"ok": False, "errors": ["not found"]})
+                    return
+                if raw[:4] == b"RTON":
+                    self._send_json(200, {"ok": True, "name": name, "binary": True, "size": len(raw)})
+                else:
+                    self._send_json(200, {"ok": True, "name": name, "text": raw.decode("utf-8", "replace")})
+                return
+            self._send_json(404, {"ok": False, "errors": ["unknown"]})
+            return
         if path.startswith("/cdn/"):
-            # CDN files the owner put on the NAS: index.txt = "<name>\t<sha1>\t<size>" per line, then the files.
+            # CDN files the owner put on the server: index.txt = "<name>\t<sha1>\t<size>" per line, then the files.
             if not self._check_rate_limit("joust", JOUST_RATE_MAX_REQ):
                 self._send_json(429, {"error": "rate_limit_exceeded"})
                 return
             name = path[len("/cdn/"):].lower()
+            if name.startswith("img/"):
+                img = name[4:]
+                try:
+                    with open(os.path.join(CDN_IMG_DIR, img), "rb") as f:
+                        body = f.read() if CDN_NAME_RE.match(img) else b""
+                except OSError:
+                    body = b""
+                t = cdn_image_type(body)
+                if not t:
+                    self._send_json(404, {"error": "not_found"})
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", t[1])
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "max-age=300")
+                self.end_headers()
+                self.wfile.write(body)
+                return
             index = cdn_index()
             if name == "index.txt":
                 body = "".join("%s\t%s\t%d\n" % (n, h, s) for n, (s, h) in index.items()).encode("ascii")
@@ -2192,7 +3340,7 @@ class SaveHandler(BaseHTTPRequestHandler):
                 except OSError:
                     self._send_json(404, {"error": "not_found"})
                     return
-                ctype = "application/octet-stream"
+                ctype = (cdn_image_type(body) or (None, "application/octet-stream"))[1]
             else:
                 self._send_json(404, {"error": "not_found"})
                 return
@@ -2311,5 +3459,11 @@ class SaveHandler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    try:
+        with NEWS_LOCK:
+            news_build()  # an older news file (alias NewsData) is rewritten as the screen expects it
+    except Exception as ex:
+        print("[news] could not rebuild the news: %s" % ex)
+    threading.Thread(target=news_releases_loop, daemon=True).start()
     print(f"[PvZ2 Cloud Server] Listening on 0.0.0.0:{PORT} (saves -> {DATA_DIR})")
     ThreadingHTTPServer(("0.0.0.0", PORT), SaveHandler).serve_forever()

@@ -655,6 +655,17 @@ void joust_live_begin(const std::string &match_id, const std::string &rival_name
 
 }  // namespace
 
+namespace {
+/* The plant the running tournament forces in every Battlez level (server's "forcedPlant"; "" = the level's own). */
+std::mutex g_forced_plant_lock;
+std::string g_forced_plant;
+}  // namespace
+
+std::string joust_forced_plant() {
+    std::lock_guard<std::mutex> lk(g_forced_plant_lock);
+    return g_forced_plant;
+}
+
 bool joust_player_name(long long name_id, std::string &out) {
     /* 0 is the local player (the stand-in's number, and what the game reads for a number out of its
      * range); the server never sends it for anybody else. */
@@ -749,6 +760,16 @@ JoustReply joust_request(const std::string &method, const std::string &url, cons
                 reply.body.assign(out.begin(), out.end());
                 reply.from_server = true;
                 register_names(reply.body);
+                if (status == 200 && reply.body.find("\"forcedPlant\"") != std::string::npos) {
+                    std::string plant = field(reply.body, "forcedPlant");
+                    bool safe = plant.size() <= 64;
+                    for (char ch : plant)
+                        if (!(std::islower((unsigned char)ch) || std::isdigit((unsigned char)ch) || ch == '_')) safe = false;
+                    std::lock_guard<std::mutex> lk(g_forced_plant_lock);
+                    if (safe && plant != g_forced_plant)
+                        pvz2_log("[joust] tournament plant: %s", plant.empty() ? "(the level's own)" : plant.c_str());
+                    if (safe) g_forced_plant = plant;
+                }
                 if (status == 200) {
                     if (is_match) {
                         if (field(reply.body, "live") == "true") {
@@ -996,6 +1017,38 @@ void cdn_load_index_locked() {
 }
 
 }  // namespace
+
+std::string nas_base_url() { return cdn_server_base(); }
+
+int nas_forward(const std::string &method, const std::string &target, const std::string &body, std::string &out) {
+    out.clear();
+    /* Only plain URL characters reach the shell. */
+    for (char ch : target)
+        if (!(std::isalnum((unsigned char)ch) || std::strchr(":/._-?=&%~+", ch))) return 0;
+    const std::filesystem::path dir = std::filesystem::temp_directory_path();
+    static std::atomic<unsigned> s_seq{0};
+    const std::string tag = "pvz2_nas_" + std::to_string(s_seq.fetch_add(1)) + "_";
+    const std::filesystem::path in_file = dir / (tag + "in.bin");
+    const std::filesystem::path out_file = dir / (tag + "out.bin");
+    const std::filesystem::path code_file = dir / (tag + "code.txt");
+    std::string cmd = "curl -sS -m 10 -X " + std::string(method == "POST" ? "POST" : "GET") +
+                      " -H \"X-Client-Version: 6.6.1\"";
+    if (method == "POST") {
+        host_files::write(in_file.string(), std::vector<std::uint8_t>(body.begin(), body.end()));
+        cmd += " -H \"Content-Type: application/json\" --data-binary @\"" + in_file.string() + "\"";
+    }
+    cmd += " -o \"" + out_file.string() + "\" -w \"%{http_code}\" \"" + target + "\" > \"" + code_file.string() + "\"";
+    const int rc = run_hidden(cmd, 12000u);
+    const std::vector<std::uint8_t> raw = host_files::read(out_file.string());
+    const std::vector<std::uint8_t> code = host_files::read(code_file.string());
+    std::error_code ec;
+    std::filesystem::remove(in_file, ec);
+    std::filesystem::remove(out_file, ec);
+    std::filesystem::remove(code_file, ec);
+    out.assign(raw.begin(), raw.end());
+    if (rc != 0) return 0;
+    return code.empty() ? 0 : std::atoi(std::string(code.begin(), code.end()).c_str());
+}
 
 bool cdn_server_file(const std::string &name, std::vector<std::uint8_t> &body, std::string &source) {
     std::lock_guard<std::mutex> lk(g_cdn_lock);

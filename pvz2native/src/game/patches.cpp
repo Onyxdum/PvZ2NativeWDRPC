@@ -809,6 +809,24 @@ void game_apply_late_patches(pvz2_elf_image_t *img) {
                              mode, (int)mods.potions, mods.horde_multiplier, (int)mods.no_mowers, size, level.size());
                 }
             }
+            /* Battlez: the tournament's plant (owner's panel) replaces the one the level forces. */
+            if (is_level && g_level_is_joust.load()) {
+                const std::string plant = dex::joust_forced_plant();
+                const std::uint32_t data = call.regs[1], len = call.regs[2];
+                const std::uint8_t *cur = (data != 0 && call.in_bounds(data, len)) ? static_cast<const std::uint8_t *>(call.ptr(data, len)) : nullptr;
+                const std::vector<std::uint8_t> level =
+                    (plant.empty() || cur == nullptr) ? std::vector<std::uint8_t>{}
+                                                      : level_with_forced_plant(std::vector<std::uint8_t>(cur, cur + len), plant);
+                const std::uint32_t copy =
+                    level.empty() ? 0 : call.rt->heap.alloc((std::uint32_t)level.size(), call.lr());
+                if (copy != 0) {
+                    std::memcpy(call.ptr(copy, (std::uint32_t)level.size()), level.data(), level.size());
+                    call.regs[1] = copy;
+                    call.regs[2] = (std::uint32_t)level.size();
+                    pvz2_log("[joust] Battlez level: forced plant set to %s (%u -> %zu bytes)", plant.c_str(), len,
+                             level.size());
+                }
+            }
             if (std::strcmp(sym().version, "6.6.1") == 0) {
                 emulate_push(call, {4, 5, 6, 7, 8, 10, 11}, call.lr());
             } else {

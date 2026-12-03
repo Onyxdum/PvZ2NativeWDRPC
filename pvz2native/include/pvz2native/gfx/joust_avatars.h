@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 /* Discord profile pictures as Battlez avatars.
  *
@@ -34,6 +35,9 @@ void tick_gl();
 
 /* From the server: icon `icon` (15..24) shows the picture at `url` (Discord's CDN only). */
 void set_picture(int icon, const std::string &url);
+
+/* PNG / JPEG bytes -> RGBA (this file holds the port's private stb_image). */
+bool decode_image(const std::vector<std::uint8_t> &bytes, int &w, int &h, std::vector<std::uint8_t> &rgba);
 
 }  // namespace joust_avatars
 }  // namespace pvz2native

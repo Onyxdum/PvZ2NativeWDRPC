@@ -20,6 +20,11 @@ const void *cloud_icon_filter_etc1(const void *data, int image_size, int width, 
 /* GL_ALPHA / GL_UNSIGNED_BYTE pixels. Returns either `data` or a patched copy. */
 const void *cloud_icon_filter_alpha(const void *data, int width, int height);
 
+/* Whether an upload is the stock main menu atlas (same hashes as above, whatever the cloud_icon setting):
+ * its side in pixels (2048 / 1024), or 0. Call with the engine's own data, before the filters. */
+int cloud_icon_menu_atlas_etc1(const void *data, int image_size, int width, int height);
+int cloud_icon_menu_atlas_alpha(const void *data, int width, int height);
+
 }  // namespace pvz2native
 
 #endif
