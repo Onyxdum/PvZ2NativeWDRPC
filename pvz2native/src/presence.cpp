@@ -39,6 +39,9 @@
 #include <pvz2native/presence.h>
 #include <pvz2native/cloud_save.h>
 #include <pvz2native/social_invite.h>
+#include <pvz2native/friends_screen.h>
+#include <pvz2native/game/symbols.h>
+#include <pvz2native/log.h>
 
 #include <SDL.h>
 
@@ -51,6 +54,9 @@
 #include <cstring>
 #include <ctime>
 #include <deque>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <mutex>
 #include <regex>
 #include <set>
@@ -582,6 +588,188 @@ void parse_ready_user(const std::string &payload) {
     }
 }
 
+/* --- Discord "Ask to Join" / "Invite to play" ------------------------------------------------------------
+ * The activity carries a party (1 of 2) and a join secret "<Discord id>.<invite code>" (the server's HMAC of
+ * that id, see friends_get_invite_code), so Discord offers "Ask to Join" on the profile and "Invite to play"
+ * in the chat's "+" menu. Discord starts the game through discord-<client id>:// (registered at start) and
+ * hands it the secret as ACTIVITY_JOIN; the game reports it to the server (joust/v1/live/party), which pairs
+ * the two players' next live Battlez search with each other and makes them friends. An "Ask to Join" request
+ * shows a notification: F7 accepts, F8 declines (pvz2_presence_answer_join). */
+std::mutex g_join_mu;
+std::deque<std::string> g_join_toasts;  /* shown by the main thread (pvz2_presence_take_toast) */
+std::string g_req_id, g_req_name;        /* the pending "Ask to Join" request */
+Clock::time_point g_req_at{};
+int g_req_answer = 0;                    /* 1 accept, 2 decline, set by the main thread */
+std::vector<std::string> g_join_secrets; /* ACTIVITY_JOIN secrets not handled yet */
+constexpr int kJoinRequestSecs = 30;
+
+const char *L6(const char *en, const char *es, const char *fr, const char *de, const char *pt, const char *it) {
+    switch (g_lang) {
+    case PresLang::ES: return es;
+    case PresLang::FR: return fr;
+    case PresLang::DE: return de;
+    case PresLang::PT: return pt;
+    case PresLang::IT: return it;
+    default: return en;
+    }
+}
+
+bool game_is_661() {
+    const char *v = sym().version;
+    return v && std::strcmp(v, "6.6.1") == 0;
+}
+
+void join_toast(std::string text) {
+    std::lock_guard<std::mutex> lk(g_join_mu);
+    if (g_join_toasts.size() < 8) g_join_toasts.push_back(std::move(text));
+}
+
+std::string fmt1(const char *f, const std::string &a) {
+    char buf[512];
+    std::snprintf(buf, sizeof(buf), f, a.c_str());
+    return buf;
+}
+
+/* "<id>.<code>" when this player can be joined: a linked Discord account and its invite code. */
+std::string join_secret() {
+    const Pvz2CloudConfig *cc = pvz2_cloud_config();
+    if (!cc || !cc->auth_discord_id[0] || !cc->auth_discord_token[0]) return {};
+    char code[32] = {};
+    friends_get_invite_code(code, (int)sizeof(code));
+    if (!code[0]) return {};
+    return std::string(cc->auth_discord_id) + "." + code;
+}
+
+#ifdef _WIN32
+int run_hidden_cmd(const std::string &cmd) {
+    STARTUPINFOA si{};
+    PROCESS_INFORMATION pi{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    std::string cmdline = "cmd.exe /C \"" + cmd + "\"";
+    std::vector<char> buf(cmdline.begin(), cmdline.end());
+    buf.push_back('\0');
+    if (!CreateProcessA(nullptr, buf.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si,
+                        &pi))
+        return -1;
+    WaitForSingleObject(pi.hProcess, 20000);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return (int)code;
+}
+#else
+int run_hidden_cmd(const std::string &cmd) { return std::system((cmd + " >/dev/null 2>&1").c_str()); }
+#endif
+
+/* Own thread (curl can take seconds): tell the server this player joined the owner of `secret`. */
+void report_join(std::string secret) {
+    const std::size_t dot = secret.find('.');
+    const std::string host = dot == std::string::npos ? std::string() : secret.substr(0, dot);
+    const std::string code = dot == std::string::npos ? std::string() : secret.substr(dot + 1);
+    bool ok_chars = !host.empty() && host.size() <= 22 && code.size() == 16;
+    for (char c : host) ok_chars = ok_chars && c >= '0' && c <= '9';
+    for (char c : code) ok_chars = ok_chars && std::isxdigit((unsigned char)c);
+    if (!ok_chars) {
+        pvz2_log("[discord] join: unexpected secret, ignored");
+        return;
+    }
+    const Pvz2CloudConfig *cc = pvz2_cloud_config();
+    if (!cc || !cc->auth_discord_id[0] || !cc->auth_discord_token[0]) {
+        join_toast(L6("Link your Discord account (Settings > Cloud) to play with your friend",
+                      "Vincula tu cuenta de Discord (Ajustes > Nube) para jugar con tu amigo",
+                      "Lie ton compte Discord (Paramètres > Cloud) pour jouer avec ton ami",
+                      "Verknüpfe dein Discord-Konto (Einstellungen > Cloud), um mit deinem Freund zu spielen",
+                      "Vincule sua conta do Discord (Configurações > Nuvem) para jogar com seu amigo",
+                      "Collega il tuo account Discord (Impostazioni > Cloud) per giocare con il tuo amico"));
+        return;
+    }
+    if (host == cc->auth_discord_id) return; /* our own invite */
+    std::string base = cc->nas_server_url[0] ? cc->nas_server_url : PVZ2_DEFAULT_NAS_SERVER_URL;
+    while (!base.empty() && base.back() == '/') base.pop_back();
+    static std::atomic<unsigned> s_seq{0};
+    const std::filesystem::path dir = std::filesystem::temp_directory_path();
+    const std::string tag = "pvz2_party_" + std::to_string(s_seq.fetch_add(1)) + "_";
+    const std::filesystem::path in_f = dir / (tag + "in.json"), out_f = dir / (tag + "out.json");
+    {
+        std::ofstream f(in_f, std::ios::binary);
+        f << "{\"host\":\"" << host << "\",\"code\":\"" << code << "\"}";
+    }
+    const std::string cmd = "curl -sS -m 15 -X POST -H \"Content-Type: application/json\" -H \"X-Client-Version: " +
+                            std::string(game_is_661() ? "6.6.1" : "4.5.2") + "\" -H \"X-Discord-Id: " +
+                            cc->auth_discord_id + "\" -H \"Authorization: Bearer " + cc->auth_discord_token +
+                            "\" --data-binary @\"" + in_f.string() + "\" -o \"" + out_f.string() + "\" \"" + base +
+                            "/joust/v1/live/party\"";
+    run_hidden_cmd(cmd);
+    std::string resp;
+    {
+        std::ifstream f(out_f, std::ios::binary);
+        resp.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    }
+    std::error_code ec;
+    std::filesystem::remove(in_f, ec);
+    std::filesystem::remove(out_f, ec);
+    if (resp.find("\"ok\":true") == std::string::npos && resp.find("\"ok\": true") == std::string::npos) {
+        pvz2_log("[discord] join: server refused or unreachable: %s", resp.substr(0, 200).c_str());
+        join_toast(L6("Could not join your friend's game", "No se pudo unir a la partida de tu amigo",
+                      "Impossible de rejoindre la partie de ton ami", "Beitritt zum Spiel deines Freundes fehlgeschlagen",
+                      "Não foi possível entrar na partida do seu amigo", "Impossibile unirsi alla partita del tuo amico"));
+        return;
+    }
+    std::string who = extract_json_str(resp, "hostName");
+    if (who.empty()) who = "?";
+    pvz2_log("[discord] join: party with %s set on the server", host.c_str());
+    if (game_is_661())
+        join_toast(fmt1(L6("You joined %s: open Battlez and press Play to face each other live",
+                           "Te has unido a %s: entra en Batallaz y pulsa Jugar para enfrentaros en directo",
+                           "Tu as rejoint %s : ouvre Battlez et appuie sur Jouer pour vous affronter en direct",
+                           "Du bist %s beigetreten: Öffne Battlez und drücke Spielen für ein Live-Duell",
+                           "Você entrou com %s: abra o Battlez e toque em Jogar para se enfrentarem ao vivo",
+                           "Ti sei unito a %s: apri Battlez e premi Gioca per sfidarvi in diretta"),
+                        who));
+    else
+        join_toast(fmt1(L6("You joined %s: you are now friends (Friends envelope)",
+                           "Te has unido a %s: ya sois amigos (sobre de Amigos)",
+                           "Tu as rejoint %s : vous êtes maintenant amis (enveloppe Amis)",
+                           "Du bist %s beigetreten: Ihr seid jetzt Freunde (Freunde-Umschlag)",
+                           "Você entrou com %s: agora vocês são amigos (envelope Amigos)",
+                           "Ti sei unito a %s: ora siete amici (busta Amici)"),
+                        who));
+}
+
+/* discord-<client id>:// -> this exe, so Discord can start the game for a join (what discord-rpc's
+ * Discord_Register does). HKCU, no admin. */
+void register_discord_launch(const std::string &client_id) {
+#ifdef _WIN32
+    char exe[MAX_PATH] = {};
+    if (GetModuleFileNameA(nullptr, exe, MAX_PATH) == 0) return;
+    const std::string key = "Software\\Classes\\discord-" + client_id;
+    HKEY hk = nullptr;
+    if (RegCreateKeyExA(HKEY_CURRENT_USER, key.c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &hk, nullptr) ==
+        ERROR_SUCCESS) {
+        const std::string desc = "URL:Run game " + client_id + " protocol";
+        RegSetValueExA(hk, nullptr, 0, REG_SZ, (const BYTE *)desc.c_str(), (DWORD)desc.size() + 1);
+        RegSetValueExA(hk, "URL Protocol", 0, REG_SZ, (const BYTE *)"", 1);
+        RegCloseKey(hk);
+    }
+    if (RegCreateKeyExA(HKEY_CURRENT_USER, (key + "\\DefaultIcon").c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &hk,
+                        nullptr) == ERROR_SUCCESS) {
+        RegSetValueExA(hk, nullptr, 0, REG_SZ, (const BYTE *)exe, (DWORD)std::strlen(exe) + 1);
+        RegCloseKey(hk);
+    }
+    if (RegCreateKeyExA(HKEY_CURRENT_USER, (key + "\\shell\\open\\command").c_str(), 0, nullptr, 0, KEY_WRITE,
+                        nullptr, &hk, nullptr) == ERROR_SUCCESS) {
+        const std::string cmd = std::string("\"") + exe + "\"";
+        RegSetValueExA(hk, nullptr, 0, REG_SZ, (const BYTE *)cmd.c_str(), (DWORD)cmd.size() + 1);
+        RegCloseKey(hk);
+    }
+#else
+    (void)client_id;
+#endif
+}
+
 std::string pid_string() {
 #ifdef _WIN32
     return std::to_string((unsigned long)GetCurrentProcessId());
@@ -590,7 +778,7 @@ std::string pid_string() {
 #endif
 }
 
-std::string activity_json(const Activity *a, std::int64_t start, unsigned nonce) {
+std::string activity_json(const Activity *a, std::int64_t start, unsigned nonce, const std::string &secret = {}) {
     std::string j = "{\"cmd\":\"SET_ACTIVITY\",\"args\":{\"pid\":" + pid_string();
     if (a) {
         j += ",\"activity\":{\"details\":\"" + json_escape(clip(a->details, kFieldMax)) + "\"";
@@ -611,6 +799,14 @@ std::string activity_json(const Activity *a, std::int64_t start, unsigned nonce)
         } else if (!g_image.empty()) {
             j += ",\"assets\":{\"large_image\":\"" + json_escape(g_image) +
                  "\",\"large_text\":\"PvZ2Native\"}";
+        }
+        if (!secret.empty()) {
+            /* Joinable: Discord does not take buttons together with secrets, so the party replaces them. */
+            const std::string host = secret.substr(0, secret.find('.'));
+            j += ",\"party\":{\"id\":\"pvz2-" + json_escape(host) + "\",\"size\":[1,2]}";
+            j += ",\"secrets\":{\"join\":\"" + json_escape(secret) + "\"},\"instance\":false}";
+            j += "},\"nonce\":\"" + std::to_string(nonce) + "\"}";
+            return j;
         }
         /* Second button: the invite page of this player (the world map's invite button copies the same link). */
         const std::string invite_lbl = g_lang == PresLang::ES ? "Jugar conmigo" : "Play with me";
@@ -798,17 +994,99 @@ bool handshake(Ipc &ipc) {
     if (!ipc.recv(op, payload, 3000)) return false;
     if (payload.find("\"READY\"") == std::string::npos) return false;
     parse_ready_user(payload);
+    /* Join events: a friend accepted an invite / clicked Join (ACTIVITY_JOIN), or asks to join. */
+    for (const char *evt : {"ACTIVITY_JOIN", "ACTIVITY_JOIN_REQUEST"}) {
+        ipc.send(1, std::string("{\"cmd\":\"SUBSCRIBE\",\"evt\":\"") + evt + "\",\"args\":{},\"nonce\":\"sub-" + evt +
+                        "\"}");
+    }
     return true;
 }
 
-/* Throws away whatever Discord has replied (acks, errors, PINGs) so the pipe
- * never backs up. Answers PING with PONG, as the protocol asks. */
+/* Reads whatever Discord has sent so the pipe never backs up: join events are kept for the worker, errors
+ * logged, the rest (acks) dropped. Answers PING with PONG, as the protocol asks. */
 void drain(Ipc &ipc) {
     std::uint32_t op = 0;
     std::string payload;
     while (ipc.is_open() && ipc.recv(op, payload, 0)) {
         if (op == 3) ipc.send(4, payload);
         if (op == 2) ipc.close(); /* CLOSE */
+        if (op != 1) continue;
+        const std::string evt = extract_json_str(payload, "evt");
+        if (evt == "ACTIVITY_JOIN") {
+            const std::string secret = extract_json_str(payload, "secret");
+            pvz2_log("[discord] ACTIVITY_JOIN received");
+            if (!secret.empty()) {
+                std::lock_guard<std::mutex> lk(g_join_mu);
+                g_join_secrets.push_back(secret);
+            }
+        } else if (evt == "ACTIVITY_JOIN_REQUEST") {
+            const std::size_t u = payload.find("\"user\":");
+            if (u == std::string::npos) continue;
+            const std::string id = extract_json_str(payload, "id", u);
+            std::string name = extract_json_str(payload, "global_name", u);
+            if (name.empty()) name = extract_json_str(payload, "username", u);
+            if (id.empty()) continue;
+            pvz2_log("[discord] ACTIVITY_JOIN_REQUEST from %s", id.c_str());
+            {
+                std::lock_guard<std::mutex> lk(g_join_mu);
+                g_req_id = id;
+                g_req_name = name;
+                g_req_at = Clock::now();
+                g_req_answer = 0;
+            }
+            join_toast(fmt1(L6("%s wants to join you: F7 accept, F8 decline",
+                               "%s quiere unirse a ti: F7 aceptar, F8 rechazar",
+                               "%s veut te rejoindre : F7 accepter, F8 refuser",
+                               "%s möchte beitreten: F7 annehmen, F8 ablehnen",
+                               "%s quer entrar com você: F7 aceitar, F8 recusar",
+                               "%s vuole unirsi a te: F7 accetta, F8 rifiuta"),
+                            name.empty() ? std::string("?") : name));
+        } else if (evt == "ERROR") {
+            pvz2_log("[discord] error: %s", payload.substr(0, 300).c_str());
+        }
+    }
+}
+
+/* Worker thread, each loop: start the server report of new joins and answer a request the player decided. */
+void handle_join_events(Ipc &ipc, unsigned &nonce) {
+    std::vector<std::string> secrets;
+    std::string answer_id, answer_name;
+    int answer = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_join_mu);
+        secrets.swap(g_join_secrets);
+        if (!g_req_id.empty()) {
+            if (g_req_answer != 0) {
+                answer = g_req_answer;
+                answer_id = g_req_id;
+                answer_name = g_req_name;
+                g_req_id.clear();
+                g_req_answer = 0;
+            } else if (Clock::now() - g_req_at > std::chrono::seconds(kJoinRequestSecs)) {
+                g_req_id.clear(); /* Discord drops the request itself after a while */
+            }
+        }
+    }
+    for (std::string &s : secrets) std::thread(report_join, std::move(s)).detach();
+    if (answer == 0 || !ipc.is_open()) return;
+    const char *cmd = answer == 1 ? "SEND_ACTIVITY_JOIN_INVITE" : "CLOSE_ACTIVITY_REQUEST";
+    ipc.send(1, std::string("{\"cmd\":\"") + cmd + "\",\"args\":{\"user_id\":\"" + json_escape(answer_id) +
+                    "\"},\"nonce\":\"" + std::to_string(nonce++) + "\"}");
+    pvz2_log("[discord] %s %s", cmd, answer_id.c_str());
+    if (answer == 1) {
+        const std::string who = answer_name.empty() ? std::string("?") : answer_name;
+        if (game_is_661())
+            join_toast(fmt1(L6("%s is joining: both of you open Battlez and press Play",
+                               "%s se está uniendo: entrad los dos en Batallaz y pulsad Jugar",
+                               "%s te rejoint : ouvrez tous les deux Battlez et appuyez sur Jouer",
+                               "%s tritt bei: Öffnet beide Battlez und drückt Spielen",
+                               "%s está entrando: abram os dois o Battlez e toquem em Jogar",
+                               "%s si sta unendo: aprite entrambi Battlez e premete Gioca"),
+                            who));
+        else
+            join_toast(fmt1(L6("%s is joining you", "%s se está uniendo a ti", "%s te rejoint", "%s tritt bei",
+                               "%s está entrando com você", "%s si sta unendo a te"),
+                            who));
     }
 }
 
@@ -872,6 +1150,7 @@ void worker() {
     std::string current_world;
     std::string current_game_state;
     Activity sent;
+    std::string sent_secret;
     bool have_sent = false;
     unsigned nonce = 1;
     Ipc ipc;
@@ -1496,10 +1775,15 @@ void worker() {
             }
         }
 
-        if (ipc.is_open() && (!have_sent || desired != sent) &&
+        handle_join_events(ipc, nonce);
+
+        /* The secret appears once the friends worker has the invite code (or the account gets linked). */
+        const std::string secret = join_secret();
+        if (ipc.is_open() && (!have_sent || desired != sent || secret != sent_secret) &&
             Clock::now() - last_send >= std::chrono::milliseconds(kMinSendMs)) {
-            if (ipc.send(1, activity_json(&desired, start, nonce++))) {
+            if (ipc.send(1, activity_json(&desired, start, nonce++, secret))) {
                 sent = desired;
+                sent_secret = secret;
                 have_sent = true;
                 last_send = Clock::now();
             }
@@ -1579,9 +1863,32 @@ void pvz2_presence_start(void) {
 
     g_trace_path = resolve(cfg->discord_trace_file[0] ? cfg->discord_trace_file : "presence_trace.txt");
 
+    register_discord_launch(g_client_id);
+
     g_stop = false;
     g_on = true;
     g_thread = std::thread(worker);
+}
+
+int pvz2_presence_take_toast(char *out, unsigned cap) {
+    using namespace pvz2native;
+    std::lock_guard<std::mutex> lk(g_join_mu);
+    if (g_join_toasts.empty() || !out || cap == 0) return 0;
+    std::snprintf(out, cap, "%s", g_join_toasts.front().c_str());
+    g_join_toasts.pop_front();
+    return 1;
+}
+
+int pvz2_presence_answer_join(int accept) {
+    using namespace pvz2native;
+    {
+        std::lock_guard<std::mutex> lk(g_join_mu);
+        if (g_req_id.empty() || g_req_answer != 0) return 0;
+        if (Clock::now() - g_req_at > std::chrono::seconds(kJoinRequestSecs)) return 0;
+        g_req_answer = accept ? 1 : 2;
+    }
+    g_cv.notify_one();
+    return 1;
 }
 
 int pvz2_presence_enabled(void) { return pvz2native::g_on.load(std::memory_order_relaxed) ? 1 : 0; }

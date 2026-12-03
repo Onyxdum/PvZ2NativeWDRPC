@@ -50,6 +50,13 @@ int pvz2_presence_auth_now(char *id_out, unsigned id_cap, char *name_out, unsign
  * thread last saw them. Returns 0 when it knows neither (presence off, or nothing seen yet). */
 int pvz2_presence_location(char *world_out, unsigned world_cap, char *level_out, unsigned level_cap);
 
+/* Discord "Ask to Join" / "Invite to play" (presence.cpp). Main thread, once per frame: the next
+ * notification about a join (request received, joined, accepted), 0 when there is none. */
+int pvz2_presence_take_toast(char *out, unsigned cap);
+
+/* Answers the pending "Ask to Join" request (F7 = accept, F8 = decline). Returns 1 when one was pending. */
+int pvz2_presence_answer_join(int accept);
+
 #ifdef __cplusplus
 }  /* extern "C" */
 #endif

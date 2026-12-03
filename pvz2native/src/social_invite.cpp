@@ -7,6 +7,7 @@
 #include <pvz2native/config_screen.h>
 #include <pvz2native/friends_screen.h>
 #include <pvz2native/log.h>
+#include <pvz2native/presence.h>
 
 #include <SDL.h>
 
@@ -68,6 +69,10 @@ void invite_button_clicked() { g_invite_requested.store(true); }
 /* Main thread, once per frame (config_screen_draw). */
 extern "C" void pvz2_invite_tick(void) {
     using namespace pvz2native;
+    {
+        char join_msg[512];
+        while (pvz2_presence_take_toast(join_msg, sizeof(join_msg))) config_screen_toast(join_msg);
+    }
     if (!g_invite_requested.exchange(false)) return;
     const std::string url = invite_url();
     const bool ok = SDL_SetClipboardText(url.c_str()) == 0;

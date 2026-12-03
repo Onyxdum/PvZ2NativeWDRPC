@@ -175,6 +175,10 @@ JOUST_MIN_MATCH_SECS = 20.0
 JOUST_LIVE_LOCK = threading.Lock()
 JOUST_LIVE_QUEUE = []   # list of dicts: {did, name, league, seed, ts, event, room_id, side, opp_did}
 JOUST_LIVE_ROOMS = {}   # room_id -> {levelSeed, created, players: {did: {score, score_ts, ready, finished, last_seen, name}}}
+# Discord "Ask to Join" / "Invite to play": did -> {"partner": did, "ts": time}, both ways. While one is set the
+# player's live search pairs only with that partner (and is live even in replay mode). Set by live/party.
+JOUST_LIVE_PARTIES = {}
+JOUST_LIVE_PARTY_SECS = 900.0
 # Leagues 1..8 = Soil..Jade. The rules of each league table are the tournament's LeaderboardDefinitionKey
 # (JOUST_LEADERBOARDS, below).
 JOUST_MAX_LEAGUE = 8
@@ -779,9 +783,18 @@ def joust_live_matchmake(discord_id, name, league, seed):
             del JOUST_LIVE_ROOMS[rid]
         if len(JOUST_LIVE_ROOMS) >= JOUST_LIVE_MAX_ROOMS:
             return None, None, None
-        # Prefer same league, otherwise any waiting player on this week's level.
+        for d in [d for d, v in JOUST_LIVE_PARTIES.items() if now - v["ts"] > JOUST_LIVE_PARTY_SECS]:
+            del JOUST_LIVE_PARTIES[d]
+        party = (JOUST_LIVE_PARTIES.get(discord_id) or {}).get("partner")
+        # Prefer same league, otherwise any waiting player on this week's level. A Discord party pairs only
+        # its two members.
         partner_idx = None
         for i, q in enumerate(JOUST_LIVE_QUEUE):
+            if party is not None or q.get("party") is not None:
+                if q["did"] == party and q.get("party") == discord_id:
+                    partner_idx = i
+                    break
+                continue
             if q["seed"] == seed and q["did"] != discord_id:
                 if q["league"] == league:
                     partner_idx = i
@@ -790,6 +803,9 @@ def joust_live_matchmake(discord_id, name, league, seed):
                     partner_idx = i
         if partner_idx is not None:
             partner = JOUST_LIVE_QUEUE.pop(partner_idx)
+            if party is not None:
+                JOUST_LIVE_PARTIES.pop(discord_id, None)
+                JOUST_LIVE_PARTIES.pop(party, None)
             room_id = "live-%d-%s" % (int(now * 1000), secrets.token_hex(4))
             JOUST_LIVE_ROOMS[room_id] = {
                 "levelSeed": seed,
@@ -816,6 +832,7 @@ def joust_live_matchmake(discord_id, name, league, seed):
             "room_id": None,
             "side": None,
             "opp_did": None,
+            "party": party,
         }
         JOUST_LIVE_QUEUE.append(entry)
     # Wait outside any locks so other players can join and pair immediately.
@@ -826,6 +843,33 @@ def joust_live_matchmake(discord_id, name, league, seed):
         if matched and entry["room_id"]:
             return entry["room_id"], entry["side"], entry["opp_did"]
     return None, None, None
+
+
+def joust_live_party(discord_id, body):
+    """POST live/party {"host": id, "code": invite code}: this player joined `host` from Discord (the join
+    secret is "<host id>.<host's invite code>"). Their next live searches pair them with each other, and they
+    become friends."""
+    host = str(body.get("host") or "").strip()
+    code = str(body.get("code") or "").strip()
+    if not VALID_ID_RE.match(host) or host == discord_id or not invite_code_valid(host, code):
+        return 403, {"ok": False, "error": "invalid_party"}
+    now = time.time()
+    with JOUST_LIVE_LOCK:
+        JOUST_LIVE_PARTIES[discord_id] = {"partner": host, "ts": now}
+        JOUST_LIVE_PARTIES[host] = {"partner": discord_id, "ts": now}
+    with FRIENDS_LOCK:
+        if host not in FRIEND_LINKS["friends"].get(discord_id, []):
+            _friend_add_pair_locked(discord_id, host)
+    name, _ = _inviter_profile(host)
+    return 200, {"ok": True, "hostName": name}
+
+
+def joust_live_party_partner(discord_id):
+    with JOUST_LIVE_LOCK:
+        v = JOUST_LIVE_PARTIES.get(discord_id)
+        if v and time.time() - v["ts"] <= JOUST_LIVE_PARTY_SECS:
+            return v["partner"]
+    return None
 
 
 def joust_live_sync(discord_id, body):
@@ -1039,8 +1083,10 @@ def joust_handle(route, discord_id, name, body, battlez_mode="live"):
     """(status, payload) for one Battlez request from an authenticated Discord account."""
     if route == "live/sync":
         return joust_live_sync(discord_id, body)
+    if route == "live/party":
+        return joust_live_party(discord_id, body)
     live_pair = None
-    if route == "match" and battlez_mode != "replay":
+    if route == "match" and (battlez_mode != "replay" or joust_live_party_partner(discord_id)):
         with JOUST_LOCK:
             joust_close_finished_weeks()
             p_pre = joust_player(discord_id, name)
