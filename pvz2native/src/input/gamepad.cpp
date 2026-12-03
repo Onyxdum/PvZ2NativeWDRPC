@@ -66,6 +66,12 @@ static const float kDpadRepeatAccelSec = 0.010f;
 static const float kChooserSettleSec = 0.3f;
 /* Level objectives / info dialogs: the "Continue" button, at the centre and this fraction of the height. */
 static const float kDialogContinueY = 0.7935f;
+/* Pause menu ("Game paused": objective box, music/effects sliders, three buttons along the bottom), measured
+ * at 1920x1080. It is centred, in units of the screen height: x of each button from the centre, and its size. */
+static const float kPauseButtonY = 0.8824f;
+static const float kPauseButtonDx[3] = {-0.3231f, 0.0278f, 0.3509f}; /* save & quit, retry, resume */
+static const float kPauseButtonW[3] = {0.304f, 0.244f, 0.244f};
+static const float kPauseButtonH = 0.075f;
 
 class GamepadModule {
 public:
@@ -146,6 +152,9 @@ private:
     int game_mode() const;      /* the same, whatever device is in use */
     void probe_screen(SDL_Window *window);
     bool dialog_active() const;
+    bool pause_menu_active() const;
+    void pause_move(DpadDir dir);
+    void pause_button_center(int i, float *nx, float *ny) const;
     bool map_active() const;
     std::string bound_action(SDL_GameControllerButton button) const;
     void lawn_action(const std::string &action);
@@ -249,6 +258,11 @@ private:
     std::vector<float> chooser_rows_;
     bool chooser_panel_ = false;
     bool dialog_up_ = false;
+    /* The pause menu is on screen (read from the frame too: the board's own pause flag is not always seen).
+     * The lawn overlay hides and the D-pad walks its three buttons: 0 save & quit, 1 retry, 2 resume. */
+    bool pause_up_ = false;
+    bool pause_was_active_ = false;
+    int pause_focus_ = 2;
     Uint32 probe_ms_ = 0;
     std::vector<unsigned char> probe_buf_;
     bool last_stand_started_ = false;
@@ -1082,6 +1096,26 @@ int GamepadModule::handle_controller_button(const SDL_Event *e) {
         return 1;
     }
     if (map_active() && handle_map_button(button, down)) return 1;
+    if (pause_menu_active()) {
+        const DpadDir d = dpad_from_button(e->cbutton.button);
+        if (d != DpadDir::None) {
+            if (down) on_dpad_press(d);
+            else on_dpad_release(d);
+            return 1;
+        }
+        if (!down) return 1;
+        float nx = 0.0f, ny = 0.0f;
+        if (button == SDL_CONTROLLER_BUTTON_A) {
+            pause_button_center(pause_focus_, &nx, &ny);
+            queue_tap(0.0f, nx, ny);
+            rumble_now(0.15f, 0.15f, 50);
+        } else if (button == SDL_CONTROLLER_BUTTON_B || button == SDL_CONTROLLER_BUTTON_START) {
+            pause_button_center(2, &nx, &ny); /* resume */
+            queue_tap(0.0f, nx, ny);
+            rumble_now(0.10f, 0.15f, 50);
+        }
+        return 1;
+    }
     if (dialog_active()) {
         if (button == SDL_CONTROLLER_BUTTON_A) {
             if (down) {
@@ -1409,7 +1443,7 @@ void GamepadModule::tick(float dt_sec) {
     /* The mouse pointer is hidden while the selector is in use (a level, the seed chooser, a dialog) and
      * shown again for the mouse, the free cursor and power-ups. */
     {
-        const bool hide = controller_mode_ && !overlay_open() && (grid_active() || dialog_active());
+        const bool hide = controller_mode_ && !overlay_open() && (grid_active() || dialog_active() || pause_menu_active());
         if (static_cast<int>(hide) != pointer_hidden_) {
             pointer_hidden_ = hide ? 1 : 0;
             pvz2_host_set_pointer_hidden(pointer_hidden_);
@@ -1430,6 +1464,18 @@ void GamepadModule::tick(float dt_sec) {
         }
         if (intro_wait_ > 0.0f) intro_wait_ -= dt_sec;
     }
+    if (pause_menu_active()) {
+        if (!pause_was_active_) {
+            pause_was_active_ = true;
+            pause_focus_ = 2; /* resume */
+            dpad_held_ = DpadDir::None;
+            stick_dir_ = DpadDir::None;
+        }
+        tick_stick_steps(dt_sec, &GamepadModule::pause_move);
+        tick_dpad_repeat(dt_sec);
+        return;
+    }
+    pause_was_active_ = false;
     if (grid_active()) {
         tick_grid(dt_sec);
         tick_dpad_repeat(dt_sec);
@@ -1519,18 +1565,38 @@ static const float kUpgradeX = 0.5713f, kUpgradeY = 0.3824f;
 
 bool GamepadModule::level_active() const {
     return grid_enabled_ && controller_mode_ && controller_ready() && !overlay_open() && pvz2_game_is_in_level() &&
-           !pvz2_game_is_paused() && grid_rows_ > 0 && grid_cols_ > 0 && !dialog_up_ && !power_active_;
+           !pvz2_game_is_paused() && grid_rows_ > 0 && grid_cols_ > 0 && !dialog_up_ && !pause_up_ && !power_active_;
 }
 
 bool GamepadModule::chooser_active() const {
     return grid_enabled_ && controller_mode_ && controller_ready() && !overlay_open() &&
-           pvz2_game_in_seed_chooser() && !pvz2_game_is_paused() && chooser_panel_ && !dialog_up_;
+           pvz2_game_in_seed_chooser() && !pvz2_game_is_paused() && chooser_panel_ && !dialog_up_ && !pause_up_;
 }
 
 /* A dialog (level objectives...) over the chooser or a level: the box hides and A presses "Continue". */
 bool GamepadModule::dialog_active() const {
-    return grid_enabled_ && controller_mode_ && controller_ready() && !overlay_open() && dialog_up_ &&
+    return grid_enabled_ && controller_mode_ && controller_ready() && !overlay_open() && dialog_up_ && !pause_up_ &&
            (pvz2_game_in_seed_chooser() || pvz2_game_is_in_level());
+}
+
+/* The pause menu over a level or the chooser: the lawn overlay hides, the D-pad / left stick walks the three
+ * buttons, A presses the framed one, B and Start resume. */
+bool GamepadModule::pause_menu_active() const {
+    return grid_enabled_ && controller_mode_ && controller_ready() && !overlay_open() && pause_up_ &&
+           (pvz2_game_in_seed_chooser() || pvz2_game_is_in_level() || pvz2_game_is_paused());
+}
+
+void GamepadModule::pause_button_center(int i, float *nx, float *ny) const {
+    i = std::max(0, std::min(2, i));
+    *nx = 0.5f + kPauseButtonDx[i] / aspect();
+    *ny = kPauseButtonY;
+}
+
+void GamepadModule::pause_move(DpadDir dir) {
+    const int before = pause_focus_;
+    if (dir == DpadDir::Left) pause_focus_ = std::max(0, pause_focus_ - 1);
+    else if (dir == DpadDir::Right) pause_focus_ = std::min(2, pause_focus_ + 1);
+    if (pause_focus_ != before) rumble_now(0.0f, 0.10f, 25);
 }
 
 /* World map: the controller presses its fixed buttons (the cursor still moves with the left stick). */
@@ -1567,9 +1633,11 @@ void GamepadModule::probe_screen(SDL_Window *window) {
     const bool chooser = pvz2_game_in_seed_chooser() != 0;
     const bool level = pvz2_game_is_in_level() != 0;
     const bool map = pvz2_game_on_world_map() != 0;
-    if (!chooser && !level && !map) {
+    const bool paused = pvz2_game_is_paused() != 0;
+    if (!chooser && !level && !map && !paused) {
         chooser_panel_ = false;
         dialog_up_ = false;
+        pause_up_ = false;
         event_banner_ = false;
         map_loaded_ = false;
         return;
@@ -1627,6 +1695,7 @@ void GamepadModule::probe_screen(SDL_Window *window) {
         }
         chooser_panel_ = false;
         dialog_up_ = false;
+        pause_up_ = false;
         glBindFramebuffer(GL_FRAMEBUFFER, fbo);
         return;
     }
@@ -1654,6 +1723,35 @@ void GamepadModule::probe_screen(SDL_Window *window) {
         if (px[0] > 215 && px[1] > 205 && px[2] > 160 && px[2] < 225 && px[0] - px[2] > 15) ++cream;
     }
     dialog_up_ = cream >= 5;
+
+    /* Pause menu: a cream objective box (0.36..0.60 of the height) on a flat brown panel that goes on below
+     * it; points above and below the objective text, centred, in units of the height. */
+    {
+        auto read_at = [&](float dx_h, float fy, unsigned char *px) {
+            const int x = static_cast<int>(0.5f * dw + dx_h * dh), y = dh - 1 - static_cast<int>(fy * dh);
+            glReadPixels(std::max(0, std::min(dw - 1, x)), std::max(0, std::min(dh - 1, y)), 1, 1, GL_RGBA,
+                         GL_UNSIGNED_BYTE, px);
+        };
+        int box = 0, panel = 0;
+        for (float fy : {0.38f, 0.58f}) {
+            for (float dx : {-0.40f, -0.20f, 0.20f, 0.40f}) {
+                unsigned char px[4] = {};
+                read_at(dx, fy, px);
+                if (px[0] > 215 && px[1] > 205 && px[2] > 160 && px[2] < 225 && px[0] - px[2] > 15) ++box;
+            }
+        }
+        for (float fy : {0.655f, 0.80f}) {
+            for (float dx : {-0.42f, 0.42f}) {
+                unsigned char px[4] = {};
+                read_at(dx, fy, px);
+                if (std::abs(px[0] - 171) < 16 && std::abs(px[1] - 112) < 16 && std::abs(px[2] - 66) < 16) ++panel;
+            }
+        }
+        const bool up = box >= 7 && panel >= 3;
+        if (up != pause_up_ && pvz2_config()->verbose)
+            pvz2_log("[gamepad] pause menu %s (box %d/8, panel %d/4)", up ? "shown" : "gone", box, panel);
+        pause_up_ = up;
+    }
 
     if (chooser) {
         /* The card panel: x from 0.204H to 1.0H, y from 0.44H to 0.975H. */
@@ -1890,7 +1988,8 @@ void GamepadModule::chooser_move(DpadDir dir) {
 }
 
 void GamepadModule::nav_step(DpadDir dir) {
-    if (chooser_active()) chooser_move(dir);
+    if (pause_menu_active()) pause_move(dir);
+    else if (chooser_active()) chooser_move(dir);
     else if (level_active()) grid_move(dir);
     else dpad_jump(dir);
 }
@@ -2544,10 +2643,12 @@ void GamepadModule::draw_icon(int icon, float cx, float cy, float h) const {
 
 void GamepadModule::draw(SDL_Window *window) {
     probe_screen(window);
-    const bool dialog = dialog_active();
-    const bool map = !dialog && !grid_ready() && map_active();
-    const bool power_cursor = power_active_ && controller_mode_ && !overlay_open() && pvz2_game_is_in_level();
-    if (!window || (!grid_ready() && !dialog && !map && !power_cursor)) return;
+    const bool pause = pause_menu_active();
+    const bool dialog = !pause && dialog_active();
+    const bool map = !pause && !dialog && !grid_ready() && map_active();
+    const bool power_cursor =
+        !pause && power_active_ && controller_mode_ && !overlay_open() && pvz2_game_is_in_level();
+    if (!window || (!grid_ready() && !dialog && !map && !power_cursor && !pause)) return;
     int dw = 0, dh = 0;
     SDL_GL_GetDrawableSize(window, &dw, &dh);
     if (dw <= 0 || dh <= 0) return;
@@ -2584,7 +2685,27 @@ void GamepadModule::draw(SDL_Window *window) {
     const float icon_h = H * 0.045f;
     const float asp = W / H;
 
-    if (power_cursor) {
+    if (pause) {
+        /* Pause menu: yellow corners on the framed button with A beside it, B on "resume". */
+        float nx = 0.0f, ny = 0.0f;
+        pause_button_center(pause_focus_, &nx, &ny);
+        const float bw = kPauseButtonW[pause_focus_] * H, bh = kPauseButtonH * H;
+        draw_corner_brackets(nx * W - bw * 0.5f - 2 * t, ny * H - bh * 0.5f - 2 * t, bw + 4 * t, bh + 4 * t, t,
+                             1.0f, 0.78f, 0.08f, pulse);
+        if (ensure_icon_texture()) {
+            using namespace pvz2native::gamepad_icons;
+            glEnable(GL_TEXTURE_2D);
+            glBindTexture(GL_TEXTURE_2D, icon_tex_);
+            glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+            draw_icon(A, nx * W + bw * 0.5f, ny * H - bh * 0.5f, icon_h * 0.8f);
+            if (pause_focus_ != 2) {
+                float rx = 0.0f, ry = 0.0f;
+                pause_button_center(2, &rx, &ry);
+                draw_icon(B, rx * W + kPauseButtonW[2] * H * 0.5f, ry * H - bh * 0.5f, icon_h * 0.8f);
+            }
+            glDisable(GL_TEXTURE_2D);
+        }
+    } else if (power_cursor) {
         /* Aiming a power-up with the cursor: A (tap / hold to drag) and B (back to the selector) beside it. */
         if (ensure_icon_texture()) {
             using namespace pvz2native::gamepad_icons;
