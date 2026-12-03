@@ -1648,6 +1648,10 @@ static void handle_sdl_event(const SDL_Event *e) {
         handle_quit();
     } else if (e->type == SDL_KEYDOWN && e->key.keysym.sym == SDLK_F11 && e->key.repeat == 0) {
         toggle_fullscreen();
+    } else if (e->type == SDL_KEYDOWN && (e->key.keysym.sym == SDLK_F7 || e->key.keysym.sym == SDLK_F8) &&
+               e->key.repeat == 0) {
+        /* A Discord "Ask to Join" request (presence.cpp): F7 accepts, F8 declines. */
+        pvz2_presence_answer_join(e->key.keysym.sym == SDLK_F7);
     } else if (e->type == SDL_WINDOWEVENT) {
         if (e->window.event == SDL_WINDOWEVENT_SIZE_CHANGED ||
             e->window.event == SDL_WINDOWEVENT_RESIZED) {
