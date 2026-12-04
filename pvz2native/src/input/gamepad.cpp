@@ -7,6 +7,7 @@
 #include "pvz2native/friends_screen.h"
 #include "pvz2native/input/input_queue.h"
 #include "pvz2native/surface.h"
+#include "pvz2native/game/symbols.h"
 #include "gamepad_icons.h"
 
 /* main.c: hides / shows the mouse pointer over the game window. */
@@ -72,6 +73,13 @@ static const float kPauseButtonY = 0.8824f;
 static const float kPauseButtonDx[3] = {-0.3231f, 0.0278f, 0.3509f}; /* save & quit, retry, resume */
 static const float kPauseButtonW[3] = {0.304f, 0.244f, 0.244f};
 static const float kPauseButtonH = 0.075f;
+/* 4.5.2's pause menu has no objective box: a plain brown panel (0.42..0.70 of the height) with the same three
+ * buttons, higher up. */
+static const float kPauseButtonY452 = 0.752f;
+/* Main menu news carousel (EA's, 6.6.1): centred, its picture 0.285..0.632 of the height and 1.01 heights wide.
+ * The right stick swipes it by this much of the height each way from the centre. */
+static const float kCarouselY = 0.458f, kCarouselSwipeH = 0.35f;
+static const float kCarouselHalfW = 0.505f, kCarouselBottom = 0.632f;
 
 class GamepadModule {
 public:
@@ -122,6 +130,7 @@ private:
     /* Lawn mode (in a level): see the block comment above GamepadModule::grid_active. */
 public:
     void draw(SDL_Window *window);
+    void draw_focus_overlay(float x, float y, float w, float h, float ref_h);
     void request_rumble(float low, float high, unsigned ms);
 
 private:
@@ -148,9 +157,12 @@ private:
     void tick_stick_steps(float dt_sec, void (GamepadModule::*step)(DpadDir));
     void queue_touch(float delay_sec, int type, float nx, float ny);
     void queue_scroll_drag(float from_ny, float to_ny, float nx);
+    void queue_swipe(float from_nx, float to_nx, float ny);
+    bool menu_active() const;
     int current_mode() const;   /* 0 none, 1 level, 2 seed chooser */
     int game_mode() const;      /* the same, whatever device is in use */
     void probe_screen(SDL_Window *window);
+    void probe_conveyor(SDL_Window *window);
     bool dialog_active() const;
     bool pause_menu_active() const;
     void pause_move(DpadDir dir);
@@ -172,6 +184,9 @@ private:
     void note_controller_used();
     bool ensure_icon_texture();
     void draw_icon(int icon, float cx, float cy, float h) const;
+    void draw_corner_box(float x, float y, float w, float h, int style, float pulse, float H) const;
+    void draw_seed_frame(float x, float y, float w, float h, float pulse, float H) const;
+    void draw_arrow(int icon, float tip_x, float tip_y, float sz, bool left) const;
     void rumble_now(float low, float high, unsigned ms);
     void start_drag_gesture(int dir_x, int dir_y);
     void process_drag_gesture();
@@ -263,6 +278,8 @@ private:
     bool pause_up_ = false;
     bool pause_was_active_ = false;
     int pause_focus_ = 2;
+    int pause_layout_ = 0; /* 0: 6.6.1's menu (objective box), 1: 4.5.2's (brown panel only) */
+    float carousel_cooldown_ = 0.0f; /* main menu: time until a held right stick swipes again */
     Uint32 probe_ms_ = 0;
     std::vector<unsigned char> probe_buf_;
     bool last_stand_started_ = false;
@@ -279,6 +296,13 @@ private:
      * slot, so it can follow a packet that is still moving; the right stick slides it. */
     float conveyor_y_ = 0.0f;
     bool conveyor_sliding_ = false;
+    /* Live packet centres (fractions of the height, top to bottom), read every frame by probe_conveyor
+     * from the silver left/right borders of the seed cards before the controller overlay is drawn. */
+    std::vector<float> belt_packets_;
+    std::vector<unsigned char> belt_buf_l_, belt_buf_r_;
+    Uint32 belt_last_ms_ = 0;
+    int belt_lost_frames_ = 0;
+    bool nearest_belt_packet(float y, float max_dist, float *out) const;
     bool lt_prev_ = false;
     DpadDir rstick_dir_ = DpadDir::None;
     float rstick_timer_ = 0.0f;
@@ -1059,6 +1083,12 @@ int GamepadModule::handle_controller_button(const SDL_Event *e) {
         if (!down && button == SDL_CONTROLLER_BUTTON_A && !a_held_) return 1;
     }
 
+    /* Friends list: the D-pad walks its buttons, A presses, B / Back close (friends_screen_pad_button). */
+    if (friends_screen_is_open()) {
+        if (down) friends_screen_pad_button(static_cast<int>(button));
+        return 1;
+    }
+
     /* Overlay UI: cursor + A hold-click + Back (same as Escape) only. */
     if (overlay_open()) {
         if (button == SDL_CONTROLLER_BUTTON_A) {
@@ -1324,6 +1354,21 @@ void GamepadModule::process_drag_gesture() {
 }
 
 void GamepadModule::tick_right_stick(float dt_sec) {
+    if (pvz2_game_on_main_menu()) {
+        /* Right stick left/right: previous/next card of the news carousel (held: one card every 0.7 s). */
+        const float sx = axis_to_float(SDL_GameControllerGetAxis(controller_, SDL_CONTROLLER_AXIS_RIGHTX));
+        if (carousel_cooldown_ > 0.0f) carousel_cooldown_ -= dt_sec;
+        if (std::fabs(sx) < 0.3f) {
+            carousel_cooldown_ = 0.0f;
+        } else if (std::fabs(sx) >= 0.6f && carousel_cooldown_ <= 0.0f && pending_taps_.empty()) {
+            const float d = kCarouselSwipeH / aspect(); /* of the width */
+            if (sx > 0.0f) queue_swipe(0.5f + d, 0.5f - d, kCarouselY); /* next: the finger moves left */
+            else queue_swipe(0.5f - d, 0.5f + d, kCarouselY);
+            carousel_cooldown_ = 0.7f;
+            rumble_now(0.0f, 0.12f, 40);
+        }
+        return;
+    }
     if (drag_cooldown_ > 0.0f) drag_cooldown_ = std::max(0.0f, drag_cooldown_ - dt_sec);
 
     process_drag_gesture();
@@ -1549,12 +1594,17 @@ extern "C" int pvz2_game_in_seed_chooser(void);
 extern "C" int pvz2_game_level_has_conveyor(void);
 extern "C" int pvz2_game_level_last_stand(void);
 extern "C" int pvz2_game_on_world_map(void);
+extern "C" int pvz2_game_on_main_menu(void);
 
 /* World map buttons that config.ini has no bind for (fractions of width / height, measured at 1920x1080). */
 static const float kMapAlmanacX = 0.1021f, kMapAlmanacY = 0.048f;
 static const float kMapJournalX = 0.0469f, kMapJournalY = 0.185f;
 static const float kMapShopX = 0.953f, kMapShopY = 0.060f;
 static const float kMapEventX = 0.154f, kMapEventY = 0.884f;
+/* 4.5.2's world map top bar (back, almanac, friends envelope, vases, Zen Garden), measured at 1920x1080, in units
+ * of the height from the left edge: the first button's right edge, the step between buttons, their bottom edge.
+ * The prompts are centred a little inside each bottom-right corner. */
+static const float kMapBarRight0 = 0.1056f, kMapBarStep = 0.1171f, kMapBarBottom = 0.0880f;
 /* Seed chooser: "look at the lawn" (below pause, from the right edge, fractions of the height) and the
  * Zen Garden watering can (top left, fractions of the height). */
 static const float kViewLawnFromRight = 0.0602f, kViewLawnY = 0.162f;
@@ -1589,7 +1639,7 @@ bool GamepadModule::pause_menu_active() const {
 void GamepadModule::pause_button_center(int i, float *nx, float *ny) const {
     i = std::max(0, std::min(2, i));
     *nx = 0.5f + kPauseButtonDx[i] / aspect();
-    *ny = kPauseButtonY;
+    *ny = pause_layout_ == 1 ? kPauseButtonY452 : kPauseButtonY;
 }
 
 void GamepadModule::pause_move(DpadDir dir) {
@@ -1747,10 +1797,22 @@ void GamepadModule::probe_screen(SDL_Window *window) {
                 if (std::abs(px[0] - 171) < 16 && std::abs(px[1] - 112) < 16 && std::abs(px[2] - 66) < 16) ++panel;
             }
         }
-        const bool up = box >= 7 && panel >= 3;
+        /* 4.5.2: brown above and below where 6.6.1 has the cream box. */
+        int plain = 0;
+        for (float fy : {0.47f, 0.67f}) {
+            for (float dx : {-0.42f, -0.20f, 0.20f, 0.42f}) {
+                unsigned char px[4] = {};
+                read_at(dx, fy, px);
+                if (std::abs(px[0] - 171) < 16 && std::abs(px[1] - 112) < 16 && std::abs(px[2] - 66) < 16) ++plain;
+            }
+        }
+        const bool up661 = box >= 7 && panel >= 3, up452 = !up661 && plain >= 7;
+        const bool up = up661 || up452;
         if (up != pause_up_ && pvz2_config()->verbose)
-            pvz2_log("[gamepad] pause menu %s (box %d/8, panel %d/4)", up ? "shown" : "gone", box, panel);
+            pvz2_log("[gamepad] pause menu %s (box %d/8, panel %d/4, plain %d/8)", up ? "shown" : "gone", box, panel,
+                     plain);
         pause_up_ = up;
+        if (up) pause_layout_ = up452 ? 1 : 0;
     }
 
     if (chooser) {
@@ -1884,6 +1946,23 @@ void GamepadModule::queue_scroll_drag(float from_ny, float to_ny, float nx) {
     }
     for (int i = 1; i <= 6; ++i) queue_touch(kStepSec * (kSteps + i), PVZ2_TOUCH_MOVE, nx, to_ny);
     queue_touch(kStepSec * (kSteps + 7), PVZ2_TOUCH_UP, nx, to_ny);
+}
+
+/* A quick horizontal swipe (the main menu carousel): no pause before letting go, so it flicks. */
+void GamepadModule::queue_swipe(float from_nx, float to_nx, float ny) {
+    const int kSteps = 8;
+    const float kStepSec = 0.02f;
+    queue_touch(0.0f, PVZ2_TOUCH_DOWN, from_nx, ny);
+    for (int i = 1; i <= kSteps; ++i) {
+        const float t = static_cast<float>(i) / kSteps;
+        queue_touch(kStepSec * i, PVZ2_TOUCH_MOVE, from_nx + (to_nx - from_nx) * t, ny);
+    }
+    queue_touch(kStepSec * (kSteps + 1), PVZ2_TOUCH_UP, to_nx, ny);
+}
+
+/* The main menu with the controller in use: the right stick turns the news carousel. */
+bool GamepadModule::menu_active() const {
+    return controller_mode_ && controller_ready() && !overlay_open() && pvz2_game_on_main_menu();
 }
 
 void GamepadModule::tick_pending_taps(float dt_sec) {
@@ -2210,8 +2289,37 @@ int GamepadModule::handle_chooser_button(SDL_GameControllerButton button, bool d
 
 /* LB / RB (and the right stick): the next or previous seed packet. On a conveyor belt the frame snaps to
  * the next packet position along the belt from wherever it slid to. */
+bool GamepadModule::nearest_belt_packet(float y, float max_dist, float *out) const {
+    float best = max_dist;
+    bool found = false;
+    for (float p : belt_packets_) {
+        if (std::fabs(p - y) <= best) {
+            best = std::fabs(p - y);
+            *out = p;
+            found = true;
+        }
+    }
+    return found;
+}
+
 void GamepadModule::bank_step(int step) {
-    if (pvz2_game_level_has_conveyor()) {
+    if (pvz2_game_level_has_conveyor() && !belt_packets_.empty()) {
+        /* The next packet down the belt (RB) or up (LB), wrapping round; the first press takes the top one. */
+        const float cur = seed_slot_ == 0 ? (step > 0 ? -1.0f : 2.0f) : conveyor_y_;
+        float pick = -1.0f;
+        if (step > 0) {
+            for (float p : belt_packets_)
+                if (p > cur + 0.02f) { pick = p; break; }
+            if (pick < 0.0f) pick = belt_packets_.front();
+        } else {
+            for (auto it = belt_packets_.rbegin(); it != belt_packets_.rend(); ++it)
+                if (*it < cur - 0.02f) { pick = *it; break; }
+            if (pick < 0.0f) pick = belt_packets_.back();
+        }
+        seed_slot_ = 1;
+        conveyor_y_ = pick;
+        belt_lost_frames_ = 0;
+    } else if (pvz2_game_level_has_conveyor()) {
         const float top = kConveyorY0, bottom = kConveyorY0 + kConveyorStep * (kConveyorSlots - 1);
         if (seed_slot_ == 0) {
             seed_slot_ = 1;
@@ -2244,12 +2352,18 @@ void GamepadModule::tick_bank_right_stick(float dt_sec) {
             /* Let go: settle on the nearest packet position, where the packets stop. */
             if (conveyor_sliding_) {
                 conveyor_sliding_ = false;
-                const float k = std::round((conveyor_y_ - kConveyorY0) / kConveyorStep);
-                conveyor_y_ = kConveyorY0 + kConveyorStep * std::max(0.0f, std::min(float(kConveyorSlots - 1), k));
+                float y = 0.0f;
+                if (nearest_belt_packet(conveyor_y_, 1.0f, &y)) {
+                    conveyor_y_ = y; /* the packet nearest to where the stick left the frame */
+                } else {
+                    const float k = std::round((conveyor_y_ - kConveyorY0) / kConveyorStep);
+                    conveyor_y_ = kConveyorY0 + kConveyorStep * std::max(0.0f, std::min(float(kConveyorSlots - 1), k));
+                }
             }
             return;
         }
         conveyor_sliding_ = true;
+        belt_lost_frames_ = 0;
         if (seed_slot_ == 0) seed_slot_ = 1;
         const float top = kConveyorY0, bottom = kConveyorY0 + kConveyorStep * (kConveyorSlots - 1);
         conveyor_y_ = std::max(top, std::min(bottom, conveyor_y_ + ry * kConveyorSlideSpeed * dt_sec));
@@ -2367,6 +2481,8 @@ void GamepadModule::tick_grid(float dt_sec) {
         grid_col_ = 1;
         seed_slot_ = 1;
         conveyor_y_ = kConveyorY0;
+        belt_lost_frames_ = 0;
+        belt_last_ms_ = 0;
         pending_taps_.clear();
         aiming_ = false;
         power_sel_ = 0;
@@ -2405,6 +2521,13 @@ int GamepadModule::handle_map_button(SDL_GameControllerButton button, bool down)
         case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: nx = kMapAlmanacX; ny = kMapAlmanacY; break;
         case SDL_CONTROLLER_BUTTON_X: nx = kMapJournalX; ny = kMapJournalY; break;
         case SDL_CONTROLLER_BUTTON_Y: nx = kMapShopX; ny = kMapShopY; break;
+        case SDL_CONTROLLER_BUTTON_START:
+            /* Start: the port's Friends list (6.6.1's HUD button, 4.5.2's envelope button). */
+            if (down) {
+                friends_screen_request_open();
+                rumble_now(0.10f, 0.15f, 50);
+            }
+            return 1;
         default: return 0;
     }
     if (down) {
@@ -2472,140 +2595,6 @@ void GamepadModule::tick_rumble() {
 
 /* ---- the box, the chosen packet and the button prompts, drawn over the game frame ---- */
 
-static void gl_quad(float x, float y, float w, float h) {
-    glVertex2f(x, y);
-    glVertex2f(x + w, y);
-    glVertex2f(x + w, y + h);
-    glVertex2f(x, y + h);
-}
-
-/* The Xbox 360 game's tile cursor: four L-shaped corners, with a dark edge so it reads on any lawn. */
-/* The look shared by everything the controller draws (box corners, packet frame, arrows): a soft shadow,
- * a dark rim, a vertical gradient from a pale tint at the top of the shape to the full colour at the
- * bottom, and a thin light line along the top of each bar. `bars` are {x, y, w, h}; `top`/`bottom` span
- * the whole shape so the gradient runs across it, not bar by bar. `bright` (0..1) dims it for pulsing. */
-struct Bar {
-    float x, y, w, h;
-};
-static void draw_styled_bars(const Bar *bars, int n, float top, float bottom, float r, float g, float b,
-                             float bright) {
-    const float span = std::max(1.0f, bottom - top);
-    const float rim = std::max(1.5f, std::min(bars[0].w, bars[0].h) * 0.28f);
-    /* rim colour: the colour darkened to a deep brown-ish shade */
-    const float rr = 0.12f + r * 0.14f, rg = 0.07f + g * 0.10f, rb = 0.02f + b * 0.12f;
-    glBegin(GL_QUADS);
-    /* soft shadow */
-    glColor4f(0.0f, 0.0f, 0.0f, 0.28f);
-    for (int i = 0; i < n; ++i) gl_quad(bars[i].x + rim, bars[i].y + rim * 1.4f, bars[i].w, bars[i].h);
-    /* rim */
-    glColor4f(rr, rg, rb, 1.0f);
-    for (int i = 0; i < n; ++i) gl_quad(bars[i].x - rim, bars[i].y - rim, bars[i].w + 2 * rim, bars[i].h + 2 * rim);
-    glEnd();
-    /* gradient body */
-    glBegin(GL_QUADS);
-    for (int i = 0; i < n; ++i) {
-        const Bar &q = bars[i];
-        float c[2][3];
-        for (int k = 0; k < 2; ++k) {
-            const float t = std::max(0.0f, std::min(1.0f, ((k == 0 ? q.y : q.y + q.h) - top) / span));
-            const float lift = 0.45f * (1.0f - t); /* pale at the top, full colour at the bottom */
-            c[k][0] = (r + (1.0f - r) * lift) * bright;
-            c[k][1] = (g + (1.0f - g) * lift) * bright;
-            c[k][2] = (b + (1.0f - b) * lift) * bright;
-        }
-        glColor4f(c[0][0], c[0][1], c[0][2], 1.0f);
-        glVertex2f(q.x, q.y);
-        glVertex2f(q.x + q.w, q.y);
-        glColor4f(c[1][0], c[1][1], c[1][2], 1.0f);
-        glVertex2f(q.x + q.w, q.y + q.h);
-        glVertex2f(q.x, q.y + q.h);
-    }
-    glEnd();
-    /* light line along the top edge of the wide bars */
-    glBegin(GL_QUADS);
-    glColor4f(1.0f, 1.0f, 1.0f, 0.40f * bright);
-    for (int i = 0; i < n; ++i)
-        if (bars[i].w > bars[i].h * 1.5f) gl_quad(bars[i].x + 1.0f, bars[i].y + 1.0f, bars[i].w - 2.0f, std::max(1.0f, bars[i].h * 0.22f));
-    glEnd();
-}
-
-/* The Xbox 360 game's tile cursor: four L-shaped corners. */
-static void draw_corner_brackets(float x, float y, float w, float h, float t, float r, float g, float b, float a) {
-    const float L = std::min(w, h) * 0.30f;
-    const float x1 = x + w, y1 = y + h;
-    /* Each corner is a horizontal bar plus a vertical bar that starts where the horizontal one ends:
-     * overlapping them would draw the corner square twice. */
-    const Bar bars[8] = {
-        {x, y, L, t},           {x, y + t, t, L - t},          /* top left */
-        {x1 - L, y, L, t},      {x1 - t, y + t, t, L - t},     /* top right */
-        {x, y1 - t, L, t},      {x, y1 - L, t, L - t},         /* bottom left */
-        {x1 - L, y1 - t, L, t}, {x1 - t, y1 - L, t, L - t},    /* bottom right */
-    };
-    draw_styled_bars(bars, 8, y, y1, r, g, b, 0.80f + 0.20f * a);
-}
-
-/* A game-style pointer arrow: shaft and head, dark brown rim, gold gradient (light at the back, deep at the
- * tip), a light streak along the shaft and a soft shadow. `tip_x/tip_y` is where it points; `s` its head
- * half-width; `left` = pointing left (body to the right of the tip), otherwise pointing down. */
-static void draw_pointer_arrow(float tip_x, float tip_y, float s, bool left) {
-    /* Outline of the arrow in its own frame: tip at (0,0), pointing down (+y), body at negative y. */
-    static const float kShape[7][2] = {
-        {0.0f, 0.0f}, {-1.0f, -1.05f}, {-0.40f, -1.05f}, {-0.40f, -2.0f},
-        {0.40f, -2.0f}, {0.40f, -1.05f}, {1.0f, -1.05f},
-    };
-    auto place = [&](float x, float y, float &ox, float &oy) {
-        if (left) {
-            ox = tip_x - y * s;
-            oy = tip_y + x * s;
-        } else {
-            ox = tip_x + x * s;
-            oy = tip_y + y * s;
-        }
-    };
-    /* Head and shaft as triangles (indices into kShape). */
-    static const int kTris[3][3] = {{0, 1, 6}, {2, 3, 4}, {2, 4, 5}};
-    auto fill = [&](float dx, float dy, float r0, float g0, float b0, float r1, float g1, float b1, float a) {
-        glBegin(GL_TRIANGLES);
-        for (const auto &tri : kTris) {
-            for (int k : tri) {
-                const float t = -kShape[k][1] / 2.0f; /* 0 at the tip, 1 at the back */
-                glColor4f(r0 + (r1 - r0) * t, g0 + (g1 - g0) * t, b0 + (b1 - b0) * t, a);
-                float ox = 0.0f, oy = 0.0f;
-                place(kShape[k][0], kShape[k][1], ox, oy);
-                glVertex2f(ox + dx, oy + dy);
-            }
-        }
-        glEnd();
-    };
-    const float rim = std::max(2.0f, s * 0.12f);
-    /* soft shadow */
-    fill(rim * 1.2f, rim * 1.6f, 0, 0, 0, 0, 0, 0, 0.30f);
-    /* dark brown rim: the shape stamped around itself */
-    static const float kRing[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {0.7f, 0.7f}, {-0.7f, 0.7f}, {0.7f, -0.7f}, {-0.7f, -0.7f}};
-    for (const auto &d : kRing)
-        fill(d[0] * rim, d[1] * rim, 0.23f, 0.13f, 0.03f, 0.23f, 0.13f, 0.03f, 1.0f);
-    /* gold body: deep orange-gold at the tip, pale yellow at the back */
-    fill(0, 0, 0.96f, 0.62f, 0.05f, 1.0f, 0.93f, 0.45f, 1.0f);
-    /* light streak along the shaft */
-    float x0, y0, x1, y1, x2, y2, x3, y3;
-    place(-0.30f, -1.95f, x0, y0);
-    place(-0.12f, -1.95f, x1, y1);
-    place(-0.12f, -1.10f, x2, y2);
-    place(-0.30f, -1.10f, x3, y3);
-    glColor4f(1.0f, 1.0f, 1.0f, 0.45f);
-    glBegin(GL_QUADS);
-    glVertex2f(x0, y0);
-    glVertex2f(x1, y1);
-    glVertex2f(x2, y2);
-    glVertex2f(x3, y3);
-    glEnd();
-}
-
-static void draw_frame_rect(float x, float y, float w, float h, float t, float r, float g, float b, float a) {
-    const Bar bars[4] = {{x, y, w, t}, {x, y + h - t, w, t}, {x, y + t, t, h - 2 * t}, {x + w - t, y + t, t, h - 2 * t}};
-    draw_styled_bars(bars, 4, y, y + h, r, g, b, a);
-}
-
 bool GamepadModule::ensure_icon_texture() {
     if (icon_tex_ != 0) return true;
     GLuint id = 0;
@@ -2625,6 +2614,129 @@ bool GamepadModule::ensure_icon_texture() {
 }
 
 /* One button prompt, `h` pixels tall, centred on (cx, cy). Needs GL_TEXTURE_2D on and the atlas bound. */
+void GamepadModule::probe_conveyor(SDL_Window *window) {
+    if (!window || !controller_ready() || !pvz2_game_is_in_level() || !pvz2_game_level_has_conveyor()) {
+        belt_packets_.clear();
+        belt_lost_frames_ = 0;
+        belt_last_ms_ = 0;
+        return;
+    }
+    if (pause_menu_active() || dialog_active() || overlay_open() || chooser_active()) {
+        belt_last_ms_ = SDL_GetTicks();
+        return;
+    }
+    int dw = 0, dh = 0;
+    SDL_GL_GetDrawableSize(window, &dw, &dh);
+    if (dw <= 32 || dh <= 32) return;
+
+    /* Read two narrow strips along the left & right silver-cream borders of the seed packets before any
+     * controller overlay is drawn. Bare belt ribs have luminance <= ~105; every seed packet's silver border
+     * has luminance >= ~200 on both sides simultaneously, with a dark 3-8 px seam between stacked packets. */
+    const int xL = std::max(0, std::min(dw - 8, static_cast<int>(0.008f * dh)));
+    const int wL = std::max(4, std::min(dw - xL, static_cast<int>(0.009f * dh)));
+    const int xR = std::max(0, std::min(dw - 8, static_cast<int>(0.148f * dh)));
+    const int wR = std::max(4, std::min(dw - xR, static_cast<int>(0.009f * dh)));
+
+    belt_buf_l_.resize(static_cast<size_t>(wL) * dh * 4);
+    belt_buf_r_.resize(static_cast<size_t>(wR) * dh * 4);
+
+    GLint prev_fbo = 0, prev_align = 4, prev_row_len = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
+    glGetIntegerv(GL_PACK_ALIGNMENT, &prev_align);
+    glGetIntegerv(GL_PACK_ROW_LENGTH, &prev_row_len);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+    glReadPixels(xL, 0, wL, dh, GL_RGBA, GL_UNSIGNED_BYTE, belt_buf_l_.data());
+    glReadPixels(xR, 0, wR, dh, GL_RGBA, GL_UNSIGNED_BYTE, belt_buf_r_.data());
+    glPixelStorei(GL_PACK_ALIGNMENT, prev_align);
+    glPixelStorei(GL_PACK_ROW_LENGTH, prev_row_len);
+    glBindFramebuffer(GL_FRAMEBUFFER, prev_fbo);
+
+    std::vector<unsigned char> raw_hit(static_cast<size_t>(dh), 0);
+    for (int y = 0; y < dh; ++y) {
+        const int gl_y = dh - 1 - y;
+        int mL = 0, mR = 0;
+        const unsigned char *pL = belt_buf_l_.data() + static_cast<size_t>(gl_y) * wL * 4;
+        for (int i = 0; i < wL; ++i, pL += 4) {
+            const int val = std::max(pL[0], std::max(pL[1], pL[2]));
+            if (val > mL) mL = val;
+        }
+        const unsigned char *pR = belt_buf_r_.data() + static_cast<size_t>(gl_y) * wR * 4;
+        for (int i = 0; i < wR; ++i, pR += 4) {
+            const int val = std::max(pR[0], std::max(pR[1], pR[2]));
+            if (val > mR) mR = val;
+        }
+        if (mL >= 138 && mR >= 138) raw_hit[static_cast<size_t>(y)] = 1;
+    }
+
+    belt_packets_.clear();
+    const float pkt_h = kPacketH * dh;
+    const float pitch = kConveyorStep * dh;
+    int y = 0;
+    while (y < dh) {
+        auto is_on = [&](int r) -> bool {
+            if (r < 0 || r >= dh) return false;
+            if (raw_hit[static_cast<size_t>(r)]) return true;
+            return r > 0 && r + 1 < dh && raw_hit[static_cast<size_t>(r - 1)] && raw_hit[static_cast<size_t>(r + 1)];
+        };
+        if (!is_on(y)) {
+            ++y;
+            continue;
+        }
+        const int y0 = y;
+        while (y < dh && is_on(y)) ++y;
+        const int y1 = y - 1;
+        const float len = static_cast<float>(y1 - y0 + 1);
+        if (len < 0.22f * pkt_h) continue;
+
+        if (y1 >= dh - 2 && len < 0.92f * pkt_h) {
+            /* Packet still emerging from the bottom edge: anchor to its unclipped top border. */
+            const float cy = (static_cast<float>(y0) + 0.5f * pkt_h) / static_cast<float>(dh);
+            if (cy < 1.02f) belt_packets_.push_back(cy);
+        } else if (y0 <= 1 && len < 0.92f * pkt_h) {
+            const float cy = (static_cast<float>(y1) - 0.5f * pkt_h) / static_cast<float>(dh);
+            if (cy > 0.0f) belt_packets_.push_back(cy);
+        } else if (len < 1.45f * pkt_h) {
+            belt_packets_.push_back(0.5f * static_cast<float>(y0 + y1) / static_cast<float>(dh));
+        } else {
+            const int count = std::max(2, static_cast<int>(std::lround((len + (pitch - pkt_h)) / pitch)));
+            for (int i = 0; i < count; ++i) {
+                const float cy = (static_cast<float>(y0) + 0.5f * pkt_h + static_cast<float>(i) * pitch) / static_cast<float>(dh);
+                if (cy < 1.02f) belt_packets_.push_back(cy);
+            }
+        }
+    }
+
+    const Uint32 now = SDL_GetTicks();
+    const float dt = (belt_last_ms_ != 0 && now > belt_last_ms_)
+                         ? std::min(0.1f, static_cast<float>(now - belt_last_ms_) * 0.001f)
+                         : (1.0f / 60.0f);
+    belt_last_ms_ = now;
+
+    if (seed_slot_ != 0 && !conveyor_sliding_ && !belt_packets_.empty()) {
+        float match_y = 0.0f;
+        if (nearest_belt_packet(conveyor_y_, 0.048f, &match_y)) {
+            belt_lost_frames_ = 0;
+            const float diff = match_y - conveyor_y_;
+            /* 1.35-pixel deadband keeps stationary packets 100% still while moving packets glide smoothly. */
+            if (std::fabs(diff) * static_cast<float>(dh) >= 1.35f) {
+                if (std::fabs(diff) > 0.036f) {
+                    conveyor_y_ = match_y;
+                } else {
+                    conveyor_y_ += diff * (1.0f - std::exp(-dt * 30.0f));
+                }
+            }
+        } else if (++belt_lost_frames_ >= 3) {
+            /* Selected packet was planted/consumed: settle onto the nearest remaining packet. */
+            if (nearest_belt_packet(conveyor_y_, 2.0f, &match_y)) {
+                conveyor_y_ = match_y;
+            }
+            belt_lost_frames_ = 0;
+        }
+    }
+}
+
 void GamepadModule::draw_icon(int icon, float cx, float cy, float h) const {
     using namespace pvz2native::gamepad_icons;
     const Rect &r = kRects[icon];
@@ -2641,14 +2753,113 @@ void GamepadModule::draw_icon(int icon, float cx, float cy, float h) const {
     glEnd();
 }
 
+void GamepadModule::draw_corner_box(float x, float y, float w, float h, int style, float pulse, float H) const {
+    using namespace pvz2native::gamepad_icons;
+    const int top_icon = (style == 1) ? CORNER_RED_T : (style == 2 ? CORNER_BLUE_T : CORNER_GOLD_T);
+    const int bot_icon = (style == 1) ? CORNER_RED_B : (style == 2 ? CORNER_BLUE_B : CORNER_GOLD_B);
+    const Rect &rt = kRects[top_icon];
+    const Rect &rb = kRects[bot_icon];
+    const float min_side = std::min(w, h);
+    const float csz = std::min(min_side * (w > h * 1.8f ? 0.58f : 0.44f), H * 0.068f);
+    const float breathe = (pulse - 0.80f) * H * 0.006f;
+    const float out_pad = csz * 0.08f + breathe;
+    const float x0 = x - out_pad, y0 = y - out_pad;
+    const float x1 = x + w + out_pad, y1 = y + h + out_pad;
+
+    const float ut0 = static_cast<float>(rt.x) / kAtlasW, ut1 = static_cast<float>(rt.x + rt.w) / kAtlasW;
+    const float vt0 = static_cast<float>(rt.y) / kAtlasH, vt1 = static_cast<float>(rt.y + rt.h) / kAtlasH;
+    const float ub0 = static_cast<float>(rb.x) / kAtlasW, ub1 = static_cast<float>(rb.x + rb.w) / kAtlasW;
+    const float vb0 = static_cast<float>(rb.y) / kAtlasH, vb1 = static_cast<float>(rb.y + rb.h) / kAtlasH;
+
+    const float br = 0.92f + 0.08f * pulse;
+    glColor4f(br, br, br, 1.0f);
+    glBegin(GL_QUADS);
+    /* Top-left */
+    glTexCoord2f(ut0, vt0); glVertex2f(x0, y0);
+    glTexCoord2f(ut1, vt0); glVertex2f(x0 + csz, y0);
+    glTexCoord2f(ut1, vt1); glVertex2f(x0 + csz, y0 + csz);
+    glTexCoord2f(ut0, vt1); glVertex2f(x0, y0 + csz);
+    /* Top-right (horizontally mirrored) */
+    glTexCoord2f(ut1, vt0); glVertex2f(x1 - csz, y0);
+    glTexCoord2f(ut0, vt0); glVertex2f(x1, y0);
+    glTexCoord2f(ut0, vt1); glVertex2f(x1, y0 + csz);
+    glTexCoord2f(ut1, vt1); glVertex2f(x1 - csz, y0 + csz);
+    /* Bottom-left */
+    glTexCoord2f(ub0, vb0); glVertex2f(x0, y1 - csz);
+    glTexCoord2f(ub1, vb0); glVertex2f(x0 + csz, y1 - csz);
+    glTexCoord2f(ub1, vb1); glVertex2f(x0 + csz, y1);
+    glTexCoord2f(ub0, vb1); glVertex2f(x0, y1);
+    /* Bottom-right (horizontally mirrored) */
+    glTexCoord2f(ub1, vb0); glVertex2f(x1 - csz, y1 - csz);
+    glTexCoord2f(ub0, vb0); glVertex2f(x1, y1 - csz);
+    glTexCoord2f(ub0, vb1); glVertex2f(x1, y1);
+    glTexCoord2f(ub1, vb1); glVertex2f(x1 - csz, y1);
+    glEnd();
+}
+
+void GamepadModule::draw_seed_frame(float x, float y, float w, float h, float pulse, float H) const {
+    using namespace pvz2native::gamepad_icons;
+    const Rect &r = kRects[SEED_FRAME];
+    const float cap_src = 20.0f;
+    const float cap_px = std::min(std::min(w, h) * 0.42f, H * 0.028f);
+    const float exp_px = cap_px * 0.42f;
+    const float bx = x - exp_px, by = y - exp_px;
+    const float bw = w + 2.0f * exp_px, bh = h + 2.0f * exp_px;
+
+    const float u0 = static_cast<float>(r.x) / kAtlasW;
+    const float u1 = static_cast<float>(r.x + cap_src) / kAtlasW;
+    const float u2 = static_cast<float>(r.x + r.w - cap_src) / kAtlasW;
+    const float u3 = static_cast<float>(r.x + r.w) / kAtlasW;
+    const float v0 = static_cast<float>(r.y) / kAtlasH;
+    const float v1 = static_cast<float>(r.y + cap_src) / kAtlasH;
+    const float v2 = static_cast<float>(r.y + r.h - cap_src) / kAtlasH;
+    const float v3 = static_cast<float>(r.y + r.h) / kAtlasH;
+
+    const float xs[4] = {bx, bx + cap_px, bx + bw - cap_px, bx + bw};
+    const float ys[4] = {by, by + cap_px, by + bh - cap_px, by + bh};
+    const float us[4] = {u0, u1, u2, u3};
+    const float vs[4] = {v0, v1, v2, v3};
+
+    const float br = 0.94f + 0.06f * pulse;
+    glColor4f(br, br, br, 1.0f);
+    glBegin(GL_QUADS);
+    for (int iy = 0; iy < 3; ++iy) {
+        for (int ix = 0; ix < 3; ++ix) {
+            glTexCoord2f(us[ix], vs[iy]);         glVertex2f(xs[ix], ys[iy]);
+            glTexCoord2f(us[ix + 1], vs[iy]);     glVertex2f(xs[ix + 1], ys[iy]);
+            glTexCoord2f(us[ix + 1], vs[iy + 1]); glVertex2f(xs[ix + 1], ys[iy + 1]);
+            glTexCoord2f(us[ix], vs[iy + 1]);     glVertex2f(xs[ix], ys[iy + 1]);
+        }
+    }
+    glEnd();
+}
+
+void GamepadModule::draw_arrow(int icon, float tip_x, float tip_y, float sz, bool left) const {
+    using namespace pvz2native::gamepad_icons;
+    const Rect &r = kRects[icon];
+    const float u0 = static_cast<float>(r.x) / kAtlasW, u1 = static_cast<float>(r.x + r.w) / kAtlasW;
+    const float v0 = static_cast<float>(r.y) / kAtlasH, v1 = static_cast<float>(r.y + r.h) / kAtlasH;
+    const float x = left ? (tip_x - sz * 0.10f) : (tip_x - sz * 0.50f);
+    const float y = left ? (tip_y - sz * 0.50f) : (tip_y - sz * 0.88f);
+    glColor4f(1, 1, 1, 1);
+    glBegin(GL_QUADS);
+    glTexCoord2f(u0, v0); glVertex2f(x, y);
+    glTexCoord2f(u1, v0); glVertex2f(x + sz, y);
+    glTexCoord2f(u1, v1); glVertex2f(x + sz, y + sz);
+    glTexCoord2f(u0, v1); glVertex2f(x, y + sz);
+    glEnd();
+}
+
 void GamepadModule::draw(SDL_Window *window) {
     probe_screen(window);
+    probe_conveyor(window);
     const bool pause = pause_menu_active();
     const bool dialog = !pause && dialog_active();
     const bool map = !pause && !dialog && !grid_ready() && map_active();
     const bool power_cursor =
         !pause && power_active_ && controller_mode_ && !overlay_open() && pvz2_game_is_in_level();
-    if (!window || (!grid_ready() && !dialog && !map && !power_cursor && !pause)) return;
+    const bool menu = !pause && !dialog && !map && !power_cursor && !grid_ready() && menu_active();
+    if (!window || (!grid_ready() && !dialog && !map && !power_cursor && !pause && !menu)) return;
     int dw = 0, dh = 0;
     SDL_GL_GetDrawableSize(window, &dw, &dh);
     if (dw <= 0 || dh <= 0) return;
@@ -2685,18 +2896,27 @@ void GamepadModule::draw(SDL_Window *window) {
     const float icon_h = H * 0.045f;
     const float asp = W / H;
 
-    if (pause) {
-        /* Pause menu: yellow corners on the framed button with A beside it, B on "resume". */
-        float nx = 0.0f, ny = 0.0f;
-        pause_button_center(pause_focus_, &nx, &ny);
-        const float bw = kPauseButtonW[pause_focus_] * H, bh = kPauseButtonH * H;
-        draw_corner_brackets(nx * W - bw * 0.5f - 2 * t, ny * H - bh * 0.5f - 2 * t, bw + 4 * t, bh + 4 * t, t,
-                             1.0f, 0.78f, 0.08f, pulse);
+    if (menu) {
+        /* Main menu: the right stick prompt under the carousel's bottom-right corner. */
         if (ensure_icon_texture()) {
             using namespace pvz2native::gamepad_icons;
             glEnable(GL_TEXTURE_2D);
             glBindTexture(GL_TEXTURE_2D, icon_tex_);
             glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+            draw_icon(RS_H, 0.5f * W + (kCarouselHalfW - 0.045f) * H, (kCarouselBottom + 0.040f) * H, icon_h);
+            glDisable(GL_TEXTURE_2D);
+        }
+    } else if (pause) {
+        /* Pause menu: PvZ2 gold corners on the framed button with A beside it, B on "resume". */
+        float nx = 0.0f, ny = 0.0f;
+        pause_button_center(pause_focus_, &nx, &ny);
+        const float bw = kPauseButtonW[pause_focus_] * H, bh = kPauseButtonH * H;
+        if (ensure_icon_texture()) {
+            using namespace pvz2native::gamepad_icons;
+            glEnable(GL_TEXTURE_2D);
+            glBindTexture(GL_TEXTURE_2D, icon_tex_);
+            glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+            draw_corner_box(nx * W - bw * 0.5f - t, ny * H - bh * 0.5f - t, bw + 2 * t, bh + 2 * t, 0, pulse, H);
             draw_icon(A, nx * W + bw * 0.5f, ny * H - bh * 0.5f, icon_h * 0.8f);
             if (pause_focus_ != 2) {
                 float rx = 0.0f, ry = 0.0f;
@@ -2734,13 +2954,23 @@ void GamepadModule::draw(SDL_Window *window) {
                 const FocusPoint &f = focus_points_[static_cast<size_t>(idx)];
                 draw_icon(icon, f.nx * W + off, f.ny * H + off, icon_h * 0.85f);
             };
-            at_bind("back", B);
-            at_bind("zen_garden", RB);
-            at_bind("vasebreaker", LT);
-            draw_icon(LB, kMapAlmanacX * W + off, kMapAlmanacY * H + off, icon_h * 0.85f);
+            if (pvz2native::sym().patch.social_button_click_fn != 0) {
+                /* 4.5.2's top bar: back, almanac, friends, vases, Zen Garden. Every prompt on its button's
+                 * bottom-right corner, the same way. */
+                const int slot_icon[5] = {B, LB, START, LT, RB};
+                for (int k = 0; k < 5; ++k)
+                    draw_icon(slot_icon[k], (kMapBarRight0 + kMapBarStep * k) * H, kMapBarBottom * H, icon_h * 0.85f);
+            } else {
+                at_bind("back", B);
+                at_bind("zen_garden", RB);
+                at_bind("vasebreaker", LT);
+                draw_icon(LB, kMapAlmanacX * W + off, kMapAlmanacY * H + off, icon_h * 0.85f);
+            }
             draw_icon(X, kMapJournalX * W + off * 1.4f, kMapJournalY * H + off * 1.4f, icon_h * 0.85f);
             draw_icon(Y, kMapShopX * W - off * 1.2f, kMapShopY * H + off * 1.2f, icon_h * 0.85f);
             if (event_banner_) draw_icon(RT, kMapEventX * W + 0.075f * W, kMapEventY * H - off, icon_h * 0.85f);
+            float fx = 0.0f, fy = 0.0f;
+            if (friends_screen_hud_button_prompt(&fx, &fy)) draw_icon(START, fx * H, fy * H, icon_h * 0.85f);
             glDisable(GL_TEXTURE_2D);
         }
     } else if (dialog) {
@@ -2754,18 +2984,17 @@ void GamepadModule::draw(SDL_Window *window) {
             glDisable(GL_TEXTURE_2D);
         }
     } else if (chooser_active()) {
-        /* Seed chooser: corners on the card or bank packet under the box, Y on "Let's rock". */
+        /* Seed chooser: PvZ2 gold corners on the card or bank packet under the box, Y on "Let's rock". */
         float nx = 0.0f, ny = 0.0f;
         chooser_cell_center(&nx, &ny);
         const float cw = (chooser_col_ == 0 ? kPacketW : kCardW) * H;
         const float ch = (chooser_col_ == 0 ? kPacketH : kCardH) * H;
-        draw_corner_brackets(nx * W - cw * 0.5f - t, ny * H - ch * 0.5f - t, cw + 2 * t, ch + 2 * t, t,
-                             1.0f, 0.78f, 0.08f, pulse);
         if (ensure_icon_texture()) {
             using namespace pvz2native::gamepad_icons;
             glEnable(GL_TEXTURE_2D);
             glBindTexture(GL_TEXTURE_2D, icon_tex_);
             glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+            draw_corner_box(nx * W - cw * 0.5f, ny * H - ch * 0.5f, cw, ch, 0, pulse, H);
             const float rx = (1.0f - kRockFromRight / asp) * W;
             draw_icon(Y, rx - 0.135f * H, kRockY * H - 0.045f * H, icon_h);
             draw_icon(A, nx * W + cw * 0.5f, ny * H - ch * 0.5f, icon_h * 0.8f);
@@ -2779,91 +3008,75 @@ void GamepadModule::draw(SDL_Window *window) {
             glDisable(GL_TEXTURE_2D);
         }
     } else {
-        /* The box on the lawn: yellow corners, red while a plant waits for its target. */
+        /* Lawn level: PvZ2 sculpted tile corners, 9-slice gold seed packet frame, 3D arrows, and prompts. */
         float cx = 0.0f, cy = 0.0f, tw = 0.0f, th = 0.0f;
         grid_cell_norm(&cx, &cy);
         grid_tile_size_norm(&tw, &th);
-        const float inset = 0.025f;
+        const float inset = 0.028f;
         const float bx = (cx - tw * (0.5f - inset)) * W, by = (cy - th * (0.5f - inset)) * H;
         const float bw = tw * (1.0f - 2 * inset) * W, bh = th * (1.0f - 2 * inset) * H;
-        if (aiming_) draw_corner_brackets(bx, by, bw, bh, t, 1.0f, 0.25f, 0.15f, pulse);
-        else if (power_active_) draw_corner_brackets(bx, by, bw, bh, t, 0.30f, 0.75f, 1.0f, pulse);
-        else draw_corner_brackets(bx, by, bw, bh, t, 1.0f, 0.78f, 0.08f, pulse);
+        const int box_style = aiming_ ? 1 : (power_active_ ? 2 : 0);
 
-        /* The power-up Back has picked: a yellow arrow centred above its button, pointing down at it. */
-        float power_arrow_x = -1.0f, power_arrow_y = 0.0f;
-        if (power_sel_ > 0) {
-            char pname[16];
-            std::snprintf(pname, sizeof(pname), "power_%d", power_sel_);
-            const int pi = find_focus_by_name(pname);
-            if (pi >= 0) {
-                const FocusPoint &f = focus_points_[static_cast<size_t>(pi)];
-                /* Centred on the button: measured from the right edge (fractions of the height) on 16:9,
-                 * the configured tap point otherwise. */
-                /* Gold rim centres measured at 1920x1080: 585.5, 448 and 309.5 px from the right edge. */
-                static const float kPowerFromRight[3] = {0.5421f, 0.4148f, 0.2866f};
-                const float ax = use_43_ ? f.nx * W : W - kPowerFromRight[power_sel_ - 1] * H;
-                const float as = 0.024f * H;
-                const float bob = 0.007f * H * (0.5f + 0.5f * std::sin(static_cast<float>(SDL_GetTicks()) * 0.009f));
-                const float tip = 0.94f * H - 0.050f * H - bob;
-                draw_pointer_arrow(ax, tip, as, false);
-                power_arrow_x = ax;
-                power_arrow_y = tip - as * 1.5f;
-            }
-        }
-
-        /* The chosen seed packet: a yellow frame and a marker pointing at it, as on the 360. */
-        const bool packets = pvz2_game_has_seed_packets() != 0;
-        const bool conveyor = pvz2_game_level_has_conveyor() != 0;
-        float pw = 0.0f, ph = 0.0f;
-        bank_packet_size_px(H, &pw, &ph);
-        const int n = bank_slots();
-        float seed_frame_y = -1.0f, seed_frame_right = 0.0f; /* where the chosen packet's frame is, if drawn */
-        if (packets && seed_slot_ > 0 && seed_slot_ <= n && !aiming_ && !power_active_ && power_sel_ == 0) {
-            float snx = 0.0f, sny = 0.0f;
-            bank_slot_center(seed_slot_, conveyor, &snx, &sny);
-            if (conveyor) sny = conveyor_y_;
-            const float px = snx * W - pw * 0.5f, py = sny * H - ph * 0.5f;
-            draw_frame_rect(px, py, pw, ph, t, 1.0f, 0.78f, 0.08f, 1.0f);
-            /* Marker beside the packet, pointing at it. */
-            draw_pointer_arrow(px + pw + t * 2.0f, sny * H, ph * 0.17f, true);
-            seed_frame_y = sny * H;
-            seed_frame_right = px + pw;
-        }
-
-        /* Button prompts on the things they work. */
         if (ensure_icon_texture()) {
             using namespace pvz2native::gamepad_icons;
             glEnable(GL_TEXTURE_2D);
             glBindTexture(GL_TEXTURE_2D, icon_tex_);
             glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+
+            draw_corner_box(bx, by, bw, bh, box_style, pulse, H);
+
+            /* The power-up Back has picked: a 3D gold arrow centred above its button, pointing down at it. */
+            float power_arrow_x = -1.0f, power_arrow_y = 0.0f;
+            if (power_sel_ > 0) {
+                char pname[16];
+                std::snprintf(pname, sizeof(pname), "power_%d", power_sel_);
+                const int pi = find_focus_by_name(pname);
+                if (pi >= 0) {
+                    const FocusPoint &f = focus_points_[static_cast<size_t>(pi)];
+                    static const float kPowerFromRight[3] = {0.5421f, 0.4148f, 0.2866f};
+                    const float ax = use_43_ ? f.nx * W : W - kPowerFromRight[power_sel_ - 1] * H;
+                    const float arr_sz = 0.052f * H;
+                    const float bob = 0.007f * H * (0.5f + 0.5f * std::sin(static_cast<float>(SDL_GetTicks()) * 0.009f));
+                    const float tip = 0.94f * H - 0.048f * H - bob;
+                    draw_arrow(ARROW_DOWN, ax, tip, arr_sz, false);
+                    power_arrow_x = ax;
+                    power_arrow_y = tip - arr_sz * 0.48f;
+                }
+            }
+
+            /* The chosen seed packet: a 9-slice PvZ2 gold frame and a bobbing 3D arrow pointing at it. */
+            const bool packets = pvz2_game_has_seed_packets() != 0;
+            const bool conveyor = pvz2_game_level_has_conveyor() != 0;
+            float pw = 0.0f, ph = 0.0f;
+            bank_packet_size_px(H, &pw, &ph);
+            const int n = bank_slots();
+            float seed_frame_y = -1.0f, seed_frame_right = 0.0f;
+            const float arr_sz = ph * 0.56f;
+            if (packets && seed_slot_ > 0 && seed_slot_ <= n && !aiming_ && !power_active_ && power_sel_ == 0) {
+                float snx = 0.0f, sny = 0.0f;
+                bank_slot_center(seed_slot_, conveyor, &snx, &sny);
+                if (conveyor) sny = conveyor_y_;
+                const float px = snx * W - pw * 0.5f, py = sny * H - ph * 0.5f;
+                draw_seed_frame(px, py, pw, ph, pulse, H);
+                const float abob = 0.004f * H * (0.5f + 0.5f * std::sin(static_cast<float>(SDL_GetTicks()) * 0.009f));
+                draw_arrow(ARROW_LEFT, px + pw + 0.005f * H + abob, sny * H, arr_sz, true);
+                seed_frame_y = sny * H;
+                seed_frame_right = px + pw;
+            }
+
             if (packets) {
-                /* LB beside the first packet's top corner, RB beside the last one's bottom corner. */
                 float fx = 0.0f, fy = 0.0f, lx = 0.0f, ly = 0.0f;
                 bank_slot_center(1, conveyor, &fx, &fy);
                 bank_slot_center(n, conveyor, &lx, &ly);
                 const float ix = fx * W + pw * 0.5f + icon_h * 0.85f;
                 if (conveyor && seed_frame_y >= 0.0f) {
-                    /* Conveyor: the prompts travel with the frame -- LB above it, RB below it, and the right
-                     * stick (with up / down marks) beside the arrow, since it slides the frame along the belt. */
-                    const float lb_y = std::max(icon_h * 0.6f, seed_frame_y - ph * 0.5f - icon_h * 0.55f);
-                    const float rb_y = std::min(H - icon_h * 0.6f, seed_frame_y + ph * 0.5f + icon_h * 0.55f);
-                    draw_icon(LB, seed_frame_right - icon_h * 0.6f, lb_y, icon_h * 0.9f);
-                    draw_icon(RB, seed_frame_right - icon_h * 0.6f, rb_y, icon_h * 0.9f);
-                    const float sx = seed_frame_right + ph * 0.17f * 2.6f + icon_h * 0.75f;
-                    draw_icon(R3, sx, seed_frame_y, icon_h * 0.85f);
-                    glDisable(GL_TEXTURE_2D);
-                    const float m = icon_h * 0.13f, gap = icon_h * 0.58f;
-                    draw_pointer_arrow(sx, seed_frame_y + gap + m * 2.0f, m, false); /* down */
-                    /* up: the same arrow, mirrored -- drawn as a down arrow flipped about its tip */
-                    glMatrixMode(GL_MODELVIEW);
-                    glPushMatrix();
-                    glTranslatef(sx, seed_frame_y - gap - m * 2.0f, 0.0f);
-                    glScalef(1.0f, -1.0f, 1.0f);
-                    draw_pointer_arrow(0.0f, 0.0f, m, false);
-                    glPopMatrix();
-                    glEnable(GL_TEXTURE_2D);
-                    glBindTexture(GL_TEXTURE_2D, icon_tex_);
+                    /* Conveyor: clean [LB / RS_V / RB] column in the margin to the right of the arrow, never
+                     * covering any plant portrait on the belt and clamped inside the screen vertically. */
+                    const float sx = seed_frame_right + arr_sz * 0.96f + icon_h * 0.52f;
+                    const float cy_grp = std::max(icon_h * 1.42f, std::min(H - icon_h * 1.42f, seed_frame_y));
+                    draw_icon(LB, sx, cy_grp - icon_h * 0.88f, icon_h * 0.78f);
+                    draw_icon(RS_V, sx, cy_grp, icon_h * 0.88f);
+                    draw_icon(RB, sx, cy_grp + icon_h * 0.88f, icon_h * 0.78f);
                 } else {
                     draw_icon(LB, ix, fy * H - ph * 0.5f + (conveyor ? icon_h * 0.5f : 0.0f), icon_h);
                     draw_icon(RB, ix, std::min(ly * H + ph * 0.5f, H - icon_h * 0.6f), icon_h);
@@ -2934,6 +3147,20 @@ void GamepadModule::draw(SDL_Window *window) {
     glViewport(prev_viewport[0], prev_viewport[1], prev_viewport[2], prev_viewport[3]);
 }
 
+void GamepadModule::draw_focus_overlay(float x, float y, float w, float h, float ref_h) {
+    if (!ensure_icon_texture()) return;
+    const GLboolean was_tex = glIsEnabled(GL_TEXTURE_2D);
+    GLint prev_tex = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex);
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, icon_tex_);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    const float pulse = 0.80f + 0.20f * std::sin(static_cast<float>(SDL_GetTicks()) * 0.008f);
+    draw_corner_box(x, y, w, h, 0, pulse, ref_h);
+    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prev_tex));
+    if (!was_tex) glDisable(GL_TEXTURE_2D);
+}
+
 }  // namespace
 
 extern "C" {
@@ -2951,5 +3178,9 @@ void pvz2_gamepad_tick(float dt_sec) { g_gamepad.tick(dt_sec); }
 void pvz2_gamepad_draw(SDL_Window *window) { g_gamepad.draw(window); }
 
 void pvz2_gamepad_rumble(float low, float high, unsigned ms) { g_gamepad.request_rumble(low, high, ms); }
+
+void pvz2_gamepad_draw_focus_box(float x, float y, float w, float h, float ref_h) {
+    g_gamepad.draw_focus_overlay(x, y, w, h, ref_h);
+}
 
 }  // extern "C"

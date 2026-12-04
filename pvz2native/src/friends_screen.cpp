@@ -16,6 +16,7 @@
 #include <pvz2native/rton_tree.h>
 #include <pvz2native/social_invite.h>
 #include <pvz2native/presence.h>
+#include <pvz2native/input/gamepad.h>
 #include <pvz2native/input/input_queue.h>
 
 #include "stb_truetype.h"
@@ -1337,6 +1338,12 @@ bool g_req_down_accept = false;
 std::string g_remove_down_id;
 std::string g_remove_confirm_id;
 Uint32 g_remove_confirm_ms = 0;
+/* Controller focus (friends_screen_pad_button): -1 = the invite button, else a row; column 0 = gift / accept,
+ * 1 = remove / reject. Shown as a yellow frame from the first controller press until the mouse is used. */
+bool g_pad_on = false;
+int g_pad_item = -1;
+int g_pad_col = 0;
+bool g_pad_scroll_to = false;
 
 /* Layout, in the panel's own 1080p units (the achievements panel art). */
 constexpr float kRefH = 1080.0f;
@@ -1438,6 +1445,11 @@ void upload_pictures() {
     }
 }
 
+/* A pulsing yellow frame just outside a button (the controller's focus). */
+void pad_frame(float x, float y, float w, float h, float s) {
+    pvz2_gamepad_draw_focus_box(x, y, w, h, 1080.0f * s);
+}
+
 void draw_screen(float win_w, float win_h) {
     ensure_loaded();
     upload_pictures();
@@ -1476,6 +1488,8 @@ void draw_screen(float win_w, float win_h) {
         draw_text(label, false, L.bx + (L.bw - text_width(label, false, fs)) * 0.5f,
                   L.by + L.bh * 0.5f + 13 * fs + press_y, fs, 1, 1, 1);
     }
+
+    if (g_pad_on && g_pad_item < 0) pad_frame(L.bx, L.by, L.bw, L.bh, s);
 
     std::vector<Friend> rows;
     ListState state;
@@ -1516,6 +1530,14 @@ void draw_screen(float win_w, float win_h) {
     }
 
     const float ms = max_scroll(L, (int)rows.size());
+    if (g_pad_on && g_pad_item >= (int)rows.size()) g_pad_item = (int)rows.size() - 1;
+    if (g_pad_on && g_pad_scroll_to && g_pad_item >= 0) {
+        /* Keep the focused row in view. */
+        const float top = (kPad + g_pad_item * kItemStep) * s, bot = top + kItemH * s;
+        if (top - g_scroll < 0.0f) g_scroll = top - kPad * s;
+        if (bot - g_scroll > L.lh) g_scroll = bot - L.lh + kPad * s;
+    }
+    g_pad_scroll_to = false;
     g_scroll = std::max(0.0f, std::min(g_scroll, ms));
 
     glEnable(GL_SCISSOR_TEST);
@@ -1668,6 +1690,13 @@ void draw_screen(float win_w, float win_h) {
             draw_text(prog.c_str(), false, tx, iy + 136 * s, fs, 1, 1, 1, list_top, list_bot);
         }
     }
+    /* The controller's focus: a pulsing yellow frame around the button A would press. */
+    if (g_pad_on && g_pad_item >= 0 && g_pad_item < (int)rows.size()) {
+        const RowRect rr = row_rect(L, (std::size_t)g_pad_item);
+        const bool req = rows[(std::size_t)g_pad_item].is_request;
+        if (req) pad_frame(g_pad_col == 0 ? rr.ax : rr.rx, rr.ay, g_pad_col == 0 ? rr.aw : rr.rw, rr.ah, s);
+        else pad_frame(g_pad_col == 0 ? rr.gx : rr.dx, rr.gy, g_pad_col == 0 ? rr.gw : rr.dw, rr.gh, s);
+    }
     glDisable(GL_SCISSOR_TEST);
 }
 
@@ -1719,7 +1748,13 @@ void draw_all(SDL_Window *window) {
 
 extern "C" {
 
-void friends_screen_request_open(void) { g_open_requested.store(true); }
+static bool hud_button_active(void);
+
+void friends_screen_request_open(void) {
+    g_open_requested.store(true);
+    g_pad_item = -1;
+    g_pad_col = 0;
+}
 
 void friends_screen_close(void) {
     g_open = false;
@@ -1732,6 +1767,90 @@ void friends_screen_close(void) {
 }
 
 int friends_screen_is_open(void) { return (g_open || g_open_requested.load()) ? 1 : 0; }
+
+int friends_screen_pad_button(int button) {
+    if (!g_open) return 0;
+    std::vector<Friend> list;
+    {
+        std::lock_guard<std::mutex> lk(g_lock);
+        list = g_friends;
+    }
+    const int n = (int)list.size();
+    if (g_pad_item >= n) g_pad_item = n - 1;
+    switch (button) {
+        case SDL_CONTROLLER_BUTTON_B:
+        case SDL_CONTROLLER_BUTTON_BACK:
+            friends_screen_close();
+            config_screen_play_exit_sound();
+            return 1;
+        case SDL_CONTROLLER_BUTTON_DPAD_UP:
+        case SDL_CONTROLLER_BUTTON_DPAD_DOWN:
+        case SDL_CONTROLLER_BUTTON_DPAD_LEFT:
+        case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:
+            if (!g_pad_on) {
+                g_pad_on = true; /* the first press only shows where the focus is */
+                g_pad_scroll_to = true;
+                return 1;
+            }
+            if (button == SDL_CONTROLLER_BUTTON_DPAD_UP) g_pad_item = std::max(-1, g_pad_item - 1);
+            else if (button == SDL_CONTROLLER_BUTTON_DPAD_DOWN) g_pad_item = std::min(n - 1, g_pad_item + 1);
+            else g_pad_col = button == SDL_CONTROLLER_BUTTON_DPAD_LEFT ? 0 : 1;
+            g_pad_scroll_to = true;
+            return 1;
+        case SDL_CONTROLLER_BUTTON_A: {
+            g_pad_on = true;
+            if (g_pad_item < 0) {
+                pvz2native::invite_button_clicked();
+                g_copied_ms = SDL_GetTicks();
+                return 1;
+            }
+            const Friend &fr = list[(std::size_t)g_pad_item];
+            if (fr.is_request) {
+                const bool acc = g_pad_col == 0;
+                std::lock_guard<std::mutex> lk(g_lock);
+                g_action_queue.push_back({fr.id, fr.name, acc ? ActionKind::Accept : ActionKind::Reject, fr.invite_code});
+                pvz2_log("[friends] %s request from %s queued", acc ? "accept" : "reject", fr.id.c_str());
+            } else if (g_pad_col == 0) {
+                g_remove_confirm_id.clear();
+                if (gift_button_state(fr) == 0) {
+                    std::lock_guard<std::mutex> lk(g_lock);
+                    g_gift_queue.push_back(fr.id);
+                    pvz2_log("[friends] gift to %s queued", fr.id.c_str());
+                }
+            } else {
+                /* Remove: press twice within 4 s, as with the mouse. */
+                const Uint32 now = SDL_GetTicks();
+                if (g_remove_confirm_id == fr.id && now - g_remove_confirm_ms < 4000) {
+                    g_remove_confirm_id.clear();
+                    std::lock_guard<std::mutex> lk(g_lock);
+                    g_action_queue.push_back({fr.id, fr.name, ActionKind::Remove});
+                    pvz2_log("[friends] remove %s queued", fr.id.c_str());
+                } else {
+                    g_remove_confirm_id = fr.id;
+                    g_remove_confirm_ms = now;
+                    char msg[192];
+                    std::snprintf(msg, sizeof(msg),
+                                  L6("Press again to remove %s", "Pulsa de nuevo para eliminar a %s",
+                                     "Appuie encore pour retirer %s", "Erneut drücken, um %s zu entfernen",
+                                     "Pressione de novo para remover %s", "Premi di nuovo per rimuovere %s"),
+                                  fr.name.c_str());
+                    config_screen_toast(msg);
+                }
+            }
+            return 1;
+        }
+        default:
+            return 1; /* nothing else does anything while the list is open */
+    }
+}
+
+int friends_screen_hud_button_prompt(float *x_h, float *y_h) {
+    if (!hud_button_active() || g_hud_brightness < 0.7f) return 0;
+    /* Bottom-right corner of the HUD button (see hud_button_rect), in units of the screen height. */
+    if (x_h) *x_h = (972.0f + 133.0f) / 1536.0f;
+    if (y_h) *y_h = (32.0f + 123.0f) / 1536.0f;
+    return 1;
+}
 
 void friends_screen_handle_event(const SDL_Event *e) {
     if (!g_open || !e) return;
@@ -1746,6 +1865,7 @@ void friends_screen_handle_event(const SDL_Event *e) {
     }
     const float ms = max_scroll(L, rows);
     if (e->type == SDL_MOUSEBUTTONDOWN && e->button.button == SDL_BUTTON_LEFT) {
+        g_pad_on = false;
         const float x = (float)e->button.x, y = (float)e->button.y;
         if (x < L.mx || x > L.mx + L.mw || y < L.my || y > L.my + L.mh) {
             friends_screen_close();
@@ -1917,6 +2037,8 @@ void friends_screen_draw(SDL_Window *window) {
         g_open = true;
         g_scroll = 0;
         g_dragging = false;
+        g_pad_item = -1;
+        g_pad_col = 0;
         g_refresh.store(true);
         config_screen_play_exit_sound();
         pvz2_log("[friends] list opened");

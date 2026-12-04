@@ -25,6 +25,14 @@ int friends_screen_is_open(void);
 /* Forward SDL events while the list is open. */
 void friends_screen_handle_event(const SDL_Event *e);
 
+/* A controller button press (SDL_GameControllerButton) while the list is open: the D-pad moves a focus over
+ * "Invite" and each row's buttons, A presses it, B / Back close. Returns 1 if the list took it. */
+int friends_screen_pad_button(int button);
+
+/* 6.6.1 world map: whether the native Friends HUD button is on screen, and where its controller prompt goes
+ * (the button's bottom-right corner, in units of the screen height). */
+int friends_screen_hud_button_prompt(float *x_h, float *y_h);
+
 /* Every frame, after the other overlays and before SDL_GL_SwapWindow. Draws only while open. */
 void friends_screen_draw(SDL_Window *window);
 

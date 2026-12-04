@@ -34,6 +34,9 @@ void pvz2_gamepad_draw(SDL_Window *window);
  * it is applied on the next pvz2_gamepad_tick. */
 void pvz2_gamepad_rumble(float low, float high, unsigned ms);
 
+/* Draws PvZ2-styled sculpted gold focus brackets around (x, y, w, h) in the caller's ortho projection. */
+void pvz2_gamepad_draw_focus_box(float x, float y, float w, float h, float ref_h);
+
 #ifdef __cplusplus
 }
 #endif

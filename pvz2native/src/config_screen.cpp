@@ -4826,41 +4826,8 @@ void draw_pad_focus(void) {
 	pad_row_rect(g_pad_focus, x, y, w, h);
 	const float top = ly + sc(kListSolidEdge, s), bot = ly + lh - sc(kListSolidEdge, s);
 	if (y < top - 1.0f || y + h > bot + 1.0f) return;
-	const float t = std::max(3.0f, sc(6.0f, s)), L = h * 0.30f;
-	const float pulse = 0.80f + 0.20f * std::sin((float)SDL_GetTicks() * 0.008f);
-	/* Same look as the controller's lawn selector: soft shadow, dark rim, gold gradient (pale at the top),
-	 * light line along the top of the wide bars. */
-	const float x0 = x + sc(4.0f, s), y0 = y + sc(4.0f, s);
-	const float x1 = x + w - sc(4.0f, s), y1 = y + h - sc(4.0f, s);
-	const float bars[8][4] = {
-		{x0, y0, L, t},           {x0, y0 + t, t, L - t},
-		{x1 - L, y0, L, t},       {x1 - t, y0 + t, t, L - t},
-		{x0, y1 - t, L, t},       {x0, y1 - L, t, L - t},
-		{x1 - L, y1 - t, L, t},   {x1 - t, y1 - L, t, L - t},
-	};
-	const float rim = std::max(1.5f, t * 0.28f), span = std::max(1.0f, y1 - y0);
-	auto q = [](float qx, float qy, float qw, float qh) {
-		glVertex2f(qx, qy); glVertex2f(qx + qw, qy); glVertex2f(qx + qw, qy + qh); glVertex2f(qx, qy + qh);
-	};
-	glDisable(GL_TEXTURE_2D);
-	glBegin(GL_QUADS);
-	glColor4f(0, 0, 0, 0.28f);
-	for (const auto &b : bars) q(b[0] + rim, b[1] + rim * 1.4f, b[2], b[3]);
-	glColor4f(0.26f, 0.15f, 0.03f, 1.0f);
-	for (const auto &b : bars) q(b[0] - rim, b[1] - rim, b[2] + 2 * rim, b[3] + 2 * rim);
-	for (const auto &b : bars) {
-		const float t0 = (b[1] - y0) / span, t1 = (b[1] + b[3] - y0) / span;
-		const float l0 = 0.45f * (1.0f - t0), l1 = 0.45f * (1.0f - t1);
-		glColor4f((1.0f) * pulse, (0.78f + 0.22f * l0) * pulse, (0.08f + 0.92f * l0) * pulse, 1.0f);
-		glVertex2f(b[0], b[1]); glVertex2f(b[0] + b[2], b[1]);
-		glColor4f((1.0f) * pulse, (0.78f + 0.22f * l1) * pulse, (0.08f + 0.92f * l1) * pulse, 1.0f);
-		glVertex2f(b[0] + b[2], b[1] + b[3]); glVertex2f(b[0], b[1] + b[3]);
-	}
-	glColor4f(1, 1, 1, 0.40f * pulse);
-	for (const auto &b : bars)
-		if (b[2] > b[3] * 1.5f) q(b[0] + 1.0f, b[1] + 1.0f, b[2] - 2.0f, std::max(1.0f, b[3] * 0.22f));
-	glEnd();
-	glEnable(GL_TEXTURE_2D);
+	const float inset = sc(6.0f, s);
+	pvz2_gamepad_draw_focus_box(x + inset, y + inset, w - 2.0f * inset, h - 2.0f * inset, win_h);
 }
 
 int pad_button(int button) {
