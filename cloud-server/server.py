@@ -5,6 +5,7 @@ import datetime
 import hashlib
 import hmac
 import html
+import ipaddress
 import json
 import os
 import random
@@ -14,6 +15,7 @@ import shutil
 import struct
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -30,7 +32,36 @@ VALID_ID_RE = re.compile(r"^[0-9]{15,22}$")
 # Cache of sha256(discord_access_token) -> (discord_id, verified_at)
 TOKEN_CACHE_FILE = os.path.join(DATA_DIR, "_verified_tokens.json")
 TOKEN_CACHE = {}
+TOKEN_RECHECK_SECS = 24 * 3600          # a cached token is checked with Discord again after a day
+TOKEN_OFFLINE_GRACE_SECS = 7 * 24 * 3600  # ...but still counts for a week while Discord is unreachable
 RATE_BUCKETS = {}
+
+
+def _parse_trusted_proxies(raw):
+    nets = []
+    for part in raw.split(","):
+        part = part.strip()
+        if part:
+            nets.append(ipaddress.ip_network(part, strict=False))
+    return nets
+
+
+# Peers allowed to say who the real client is (CF-Connecting-IP / X-Forwarded-For): the reverse proxy or
+# tunnel in front of the server. Unset = loopback and private networks (Docker bridge, LAN, cloudflared).
+# A request from any other address is rate-limited by its own address, whatever headers it sends.
+TRUSTED_PROXIES = _parse_trusted_proxies(os.environ.get("PVZ2_TRUSTED_PROXIES", ""))
+
+
+def peer_is_trusted_proxy(addr: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        return False
+    if getattr(ip, "ipv4_mapped", None):
+        ip = ip.ipv4_mapped
+    if TRUSTED_PROXIES:
+        return any(ip in net for net in TRUSTED_PROXIES)
+    return ip.is_loopback or ip.is_private
 
 try:
     if os.path.isfile(TOKEN_CACHE_FILE):
@@ -105,13 +136,18 @@ def discord_cached_avatar(discord_id: str) -> str:
 
 def discord_user_name(token: str, expected_id: str, fallback_name: str = ""):
     """The Discord display name of the token's account when it is `expected_id`, else None.
-    `fallback_name` (what the client says) is used only when the account is verified from the cache and
-    Discord cannot give the name itself."""
+    A verified token is trusted from the cache for TOKEN_RECHECK_SECS, then asked about again: Discord saying
+    401/403 (revoked or expired) drops it at once; Discord being down (network error, 429, 5xx) keeps a token
+    verified within TOKEN_OFFLINE_GRACE_SECS working. `fallback_name` (what the client says) is used only when
+    the account is verified from the cache and Discord cannot give the name itself."""
     if not token or len(token) < 10:
         return None
     tok_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
     cached = TOKEN_CACHE.get(tok_hash)
-    if cached and cached.get("id") == expected_id and cached.get("name"):
+    if cached and cached.get("id") != expected_id:
+        cached = None
+    now = int(time.time())
+    if cached and cached.get("name") and now - int(cached.get("ts", 0)) < TOKEN_RECHECK_SECS:
         return cached["name"]
 
     req = urllib.request.Request(
@@ -123,22 +159,26 @@ def discord_user_name(token: str, expected_id: str, fallback_name: str = ""):
     )
     try:
         with urllib.request.urlopen(req, timeout=8) as resp:
-            if resp.status != 200:
-                return None
             user = json.loads(resp.read().decode("utf-8"))
-            real_id = str(user.get("id", ""))
-            if real_id and real_id == expected_id:
-                name = user.get("global_name") or user.get("username") or "Player"
-                avatar = discord_avatar_url(real_id, user.get("avatar"))
-                TOKEN_CACHE[tok_hash] = {"id": real_id, "name": name, "avatar": avatar, "ts": int(time.time())}
+        real_id = str(user.get("id", ""))
+        if not real_id or real_id != expected_id:
+            return None
+        name = user.get("global_name") or user.get("username") or "Player"
+        avatar = discord_avatar_url(real_id, user.get("avatar"))
+        TOKEN_CACHE[tok_hash] = {"id": real_id, "name": name, "avatar": avatar, "ts": now}
+        save_token_cache()
+        return name
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            # Discord says the token no longer works: forget it.
+            if TOKEN_CACHE.pop(tok_hash, None) is not None:
                 save_token_cache()
-                return name
+            return None
+        # 429 / 5xx: Discord is having trouble, fall through to the cache.
     except Exception:
-        # Discord unreachable (or the token no longer works there): a token seen before for this account
-        # still counts, as it always did for saves.
-        if cached and cached.get("id") == expected_id:
-            return cached.get("name") or fallback_name[:64] or "Player"
-        return None
+        pass  # network error: Discord unreachable
+    if cached and now - int(cached.get("ts", 0)) < TOKEN_OFFLINE_GRACE_SECS:
+        return cached.get("name") or fallback_name[:64] or "Player"
     return None
 
 
@@ -2747,13 +2787,18 @@ if(KEY)load();
 
 class SaveHandler(BaseHTTPRequestHandler):
     def _client_ip(self):
+        """The client's address for rate limits. CF-Connecting-IP / X-Forwarded-For are only believed from a
+        trusted proxy (see TRUSTED_PROXIES): anyone else could put a new fake address in every request."""
+        peer = self.client_address[0]
+        if not peer_is_trusted_proxy(peer):
+            return peer
         cf_ip = self.headers.get("CF-Connecting-IP")
         if cf_ip:
             return cf_ip.strip()
         xff = self.headers.get("X-Forwarded-For")
         if xff:
             return xff.split(",")[0].strip()
-        return self.client_address[0]
+        return peer
 
     def _check_rate_limit(self, kind="saves", max_req=RATE_LIMIT_MAX_REQ) -> bool:
         key = (kind, self._client_ip())
@@ -2884,12 +2929,13 @@ class SaveHandler(BaseHTTPRequestHandler):
         return urllib.parse.parse_qs(self.path.split("?", 1)[1] if "?" in self.path else "")
 
     def _admin_ok(self):
-        """The admin routes need the key in <data dir>/_admin_key (?key= or X-Admin-Key; no file = disabled).
-        Answers the request itself when the key is wrong."""
+        """The admin routes need the key in <data dir>/_admin_key, sent in the X-Admin-Key header (never in the
+        URL, where it would end up in proxy logs and browser history; no file = disabled). Answers the request
+        itself when the key is wrong."""
         if not self._check_rate_limit("joust", JOUST_RATE_MAX_REQ):
             self._send_json(429, {"error": "rate_limit_exceeded"})
             return False
-        key = self.headers.get("X-Admin-Key", "").strip() or self._query().get("key", [""])[0]
+        key = self.headers.get("X-Admin-Key", "").strip()
         try:
             with open(os.path.join(DATA_DIR, "_admin_key"), "r", encoding="utf-8") as f:
                 expected = f.read().strip()
