@@ -1194,7 +1194,6 @@ static std::vector<std::string> wrap_item_label(Font &font, const char *text,
 			}
 			if (!*p) break;
 
-			/* Take next word */
 			const char *w0 = p;
 			while (*p && *p != ' ' && *p != '\t') ++p;
 			std::string word(w0, (size_t)(p - w0));
@@ -1990,9 +1989,8 @@ static void save_cloud_text_edit(void) {
 }
 
 /* -------------------------------------------------------------------------
- * Notifications: one line of text that slides in at the top of the window for a few seconds. Used for
- * what the cloud-save actions report (upload done, import failed, ...) and for the local Discord
- * connecting, which used to sit in the cloud menu as rows. Queued, so two in a row both show.
+ * Toast notifications: queued single-line banners that slide in at the top of
+ * the window for cloud-save status and Discord connection updates.
  * ---------------------------------------------------------------------- */
 struct Toast {
 	std::string text;

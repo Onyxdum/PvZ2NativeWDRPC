@@ -264,18 +264,15 @@ void register_purchase_driver(HookTable &t);
 
 const HookTable &hook_table();
 
-/* Delivers any purchase results the emulated store owes the engine -- see
- * hooks/purchase_driver.cpp. Called once per frame from the session, BETWEEN
- * top-level guest calls, because completing a purchase means calling an engine
- * native and doing that reentrantly from inside RequestPayment could corrupt the
- * engine's own purchase state. A no-op when [game] emulate_iap is off or nothing
- * is pending. */
+/* Delivers pending emulated store purchases (see hooks/purchase_driver.cpp).
+ * Called once per frame between top-level guest calls because completing a
+ * purchase invokes a native engine callback, and doing that reentrantly inside
+ * RequestPayment can corrupt purchase state. No-op if [game] emulate_iap is off
+ * or nothing is pending. */
 void iap_deliver_pending(pvz2_elf_image_t *img, GuestRuntime *rt);
 
-/* The surface size the engine is told about -- everything geometric derives from
- * it (Graphics_GetScreenSizeInPixels -> LawnApp::SetWidthHeight) -- lives in
- * <pvz2native/surface.h>. This layer used to keep its own copy, defaulting to
- * 1280x720 while the other two copies defaulted to 960x540. */
+/* Surface dimensions (Graphics_GetScreenSizeInPixels -> LawnApp::SetWidthHeight)
+ * are stored in <pvz2native/surface.h>. */
 
 }  // namespace dex
 }  // namespace pvz2native

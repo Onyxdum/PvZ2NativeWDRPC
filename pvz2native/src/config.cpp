@@ -1,32 +1,16 @@
-/* config.ini reader and self-seeder -- see include/pvz2native/config.h.
+/* config.ini reader, writer, and migration helper (see include/pvz2native/config.h).
  *
- * A tiny, dependency-free INI parser: `[section]` headers, `key = value` lines,
- * `;`/`#` comments. Unknown sections and keys are ignored on purpose so a config
- * written for a newer build does not break an older one. Booleans accept 1/0,
- * true/false, yes/no, on/off. The whole file is optional; with no file every
- * switch takes the default recorded in kSettings below.
+ * Simple INI parser (`[section]`, `key = value`, `;`/`#` comments). Unknown
+ * sections/keys are ignored for forward compatibility, and booleans accept
+ * 1/0, true/false, yes/no, on/off. If no file exists, everything falls back
+ * to the defaults in kSettings.
  *
- * After load, heal_config_ini() migrates an older/incomplete file in place:
- * missing required sections/keys are appended with defaults, and values that
- * fail the type/format check are rewritten to the live default. Custom extra
- * keys (unknown bind_*, extra board cells, etc.) are left alone.
+ * heal_config_ini() updates older/incomplete files in place by appending
+ * missing keys and resetting invalid values while preserving extra user keys
+ * (e.g. custom bind_* entries).
  *
- * kSettings is the single source of truth. The parser, the built-in defaults and
- * the config.ini written on first run are all generated from that one table,
- * which is the point: they used to be three hand-maintained lists and all three
- * had drifted apart --
- *
- *   - `save_dir` was documented in config.h as a [paths] key and had a
- *     resolve-relative branch in load(), but no parser entry at all, so it was
- *     unsettable and that branch was dead code;
- *   - the seeded file advertised `main.7.com.ea.game.pvz2_na.obb` while the code
- *     defaulted to `main.147.com.ea.game.pvz2_row.obb`, so a player who
- *     uncommented the documented line broke their own boot;
- *   - config.h promised fps_limit defaulted to 120 while it was actually 60;
- *   - `[log] input` was parsed but appeared in no generated file, so the switch
- *     existed and nobody could find it.
- *
- * Adding a switch is now one row.
+ * kSettings drives parsing, defaults, and first-run config.ini generation from
+ * a single table.
  */
 
 #include <pvz2native/config.h>
@@ -1006,12 +990,9 @@ void write_comment(FILE *f, const char *text) {
     std::fputc('\n', f);
 }
 
-/* The commented-out example value for a row that has no literal default.
- *
- * The two resource paths derive theirs from the same constants the loader falls
- * back to, keyed on the field rather than the key name. They used to be separate
- * string literals in the seeded text, and the advertised .obb name did not match
- * the one the code actually looked for. */
+/* Commented-out example value for settings without a literal default.
+ * Resource paths pull from the same default constants the loader uses so the
+ * generated config.ini always matches the actual fallback names. */
 std::string example_for(const Setting &s) {
     if (s.offset == offsetof(pvz2_config_t, so_path)) return std::string(kDefaultSoName);
     if (s.offset == offsetof(pvz2_config_t, obb_path)) return std::string(kDefaultObbName);
@@ -1882,7 +1863,6 @@ extern "C" int pvz2_config_update_bind_key(unsigned idx, const char *new_key) {
     SDL_snprintf(ini_path, sizeof(ini_path), "%sconfig.ini", base);
     SDL_free(base);
 
-    /* Read existing lines */
     std::vector<std::string> lines;
     {
         FILE *f = std::fopen(ini_path, "rb");

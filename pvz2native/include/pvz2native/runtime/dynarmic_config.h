@@ -51,21 +51,14 @@ constexpr std::uint32_t kThreadStackSize = 0x00100000; /* 1MB each, 8 slots -> 0
 constexpr std::uint32_t kStackTop = 0x16000000;
 constexpr std::uint32_t kAddressSpaceSize = 0x18000000; /* 384MB */
 
-/* The surface size lives in <pvz2native/surface.h>, not here. This layer used to
- * keep its own copy (window_width/window_height/set_window_size) alongside two
- * others that always held the same number -- see that header. */
+/* Surface dimensions are stored in <pvz2native/surface.h>. */
 
-/* Where the guest heap starts, and how big it is.
+/* Guest heap base and size, computed from the loaded ELF image.
  *
- * Derived from the image rather than fixed, because "the .so ends below
- * 0x01000000" was only ever true of 1.6. It loads at 0x00100000 and spans
- * ~14.6MB, ending at 0x00EF9700 -- just under the old hardcoded base, by 700KB.
- * 4.5.2 spans 18.7MB and ends at 0x012D53F4, so a fixed 0x01000000 base put the
- * heap **three megabytes inside the game's own code**. The first allocation
- * overwrote instructions, and executing them aborted the process in dynarmic's
- * translator with `assertion failed: reg != A32::Reg::PC` -- garbage decoding as
- * an instruction that writes r15. Nothing in that message points at the heap,
- * which is why it is computed here now and logged. */
+ * Cannot be hardcoded to 0x01000000: 1.6 ends at 0x00EF9700 (~14.6 MB from
+ * 0x00100000), but 4.5.2 spans 18.7 MB up to 0x012D53F4, so a fixed 0x01000000
+ * base overlaps the .so code and triggers cryptic dynarmic translator asserts
+ * (`reg != A32::Reg::PC`) on the first allocation. */
 struct HeapLayout {
     std::uint32_t base;
     std::uint32_t size;
@@ -74,34 +67,22 @@ HeapLayout heap_layout_for(const pvz2_elf_image_t *img);
 
 /* --- execution limits -------------------------------------------------------
  *
- * The tick budget exists only to stop a runaway loop from hanging the window; it
- * is not a statement about how much work a legitimate call may do, and it has
- * been mistaken for one more than once.
+ * Runaway-loop safety net so a stuck guest call doesn't hang the window.
  *
- * applicationWillFinishLaunching sweeps the full BMP (0x0000-0xFFFF) once to
- * build a font glyph-metrics table -- a real, finite, 65536-iteration loop --
- * which alone broke the original 20000 import-call cap. ResourceManager::Init
- * then broke the 500000 one: it initialises the resource tables field by field,
- * and the compiler emits an __aeabi_memset for every 1-to-4-byte field, so a few
- * MB of structures costs hundreds of thousands of import calls. Each is a JIT
- * exit, which is why this is slow rather than wrong. That history is why there
- * is no longer a cap on import calls at all: every ceiling tried was a false
- * positive on real work, and handle_import_call now only counts them for
- * diagnostics. */
+ * There is intentionally no cap on import calls: applicationWillFinishLaunching
+ * loops over the full BMP (0x0000-0xFFFF) to build font metrics, and
+ * ResourceManager::Init emits hundreds of thousands of tiny __aeabi_memset
+ * calls while initializing resource tables. Both are legitimate work, so
+ * handle_import_call only counts imports for diagnostics. */
 constexpr std::uint64_t kTickBudget = 20'000'000'000;
 
-/* Per-call tracing is what makes the boot log readable, but at ~80 bytes a line
- * it cannot survive tens of millions of calls. Trace the part of the boot a
- * human actually reads, then go quiet and keep running. */
+/* Cap per-call trace output so boot logs stay readable without dumping tens of
+ * millions of lines. */
 constexpr std::uint32_t kTraceCallLimit = 300000;
 
-/* GetTicksRemaining() normally hands dynarmic the *entire* remaining budget in
- * one go, so a tight guest loop with no SVC/host calls can run start to finish
- * inside a single jit.Run() without ever returning control to us -- AddTicks()
- * then fires once at the very end with the full count, useless for seeing
- * whether a stuck loop is spinning at one PC or slowly progressing. Capping the
- * slice forces Run() to return every ~1M ticks so the host loop can sample the
- * PC in between. */
+/* Max ticks handed to dynarmic per jit.Run() slice. Without slicing, a tight
+ * loop with no SVC/host calls consumes the entire budget in a single Run()
+ * call, making it impossible to sample PC progress or pump window events. */
 constexpr std::uint64_t kPcSampleSlice = 1'000'000;
 
 /* --- diagnostics the JIT itself has to serve --------------------------------
@@ -293,39 +274,22 @@ private:
     void return_to_caller();
 };
 
-/* One Jit per guest thread, alive for the whole session.
+/* One persistent Jit per guest thread for the entire session.
  *
- * A Dynarmic::A32::Jit owns a 128MB code cache and every block it translated
- * dies with it. Building one per guest call -- which every call site used to do
- * -- meant each boot frame re-translated the entire onDrawFrame call graph from
- * ARM to x64 before executing a single instruction of it. Reusing the Jit is
- * what turns the boot from minutes of retranslation into the guest actually
- * running.
+ * Each Dynarmic::A32::Jit owns a 128 MB code cache, so recreating it per call
+ * would re-translate the entire onDrawFrame call graph on every frame.
  *
- * The Env has to live exactly as long: UserConfig::callbacks is captured at
- * construction and cannot be repointed, so per-call state is cleared with
- * begin_call() instead of by rebuilding the object. Declaration order matters
- * -- `env` must be constructed before `jit` takes its address.
+ * `env` must be declared before `jit` because UserConfig::callbacks captures
+ * `&env` at construction and cannot be repointed; per-call state is reset via
+ * begin_call().
  *
- * `count_cycles` chooses whether this context pays for tick accounting, and it
- * is not a small bill. With it on, dynarmic wraps EVERY SVC in two extra
- * devirtualized host calls (AddTicks before, GetTicksRemaining after) plus a
- * pair of MXCSR switches -- so one guest import costs three host calls instead
- * of one, on a boot that issues hundreds of millions of them -- and decrements
- * a counter at the end of every basic block.
- *
- * Only the main context needs any of that. It is the one whose Run() has to
- * return periodically so the window keeps pumping messages (see
- * run_jit_sliced), the one the PC sampler and hot-window diagnostics read, and
- * the only one the runaway tick budget still applies to. Spawned threads and
- * nested callbacks run to completion inside run_nested() without pumping
- * anything, and AddTicks() already refuses to enforce the budget on a spawned
- * thread, so for them the accounting was pure overhead.
- *
- * What is given up: a nested callback that loops forever now hangs instead of
- * being halted by the budget. That guard was a debugging convenience -- the
- * same loop hangs the game on a real device -- and flipping this argument back
- * to true restores it. */
+ * `count_cycles` enables dynarmic tick accounting. When on, every SVC adds two
+ * extra host calls (AddTicks / GetTicksRemaining) plus MXCSR switches, and
+ * every basic block decrements a counter. Only the main context needs this (for
+ * sliced event pumping in run_jit_sliced, PC sampling, and runaway-loop budget
+ * enforcement). Spawned threads and nested callbacks run to completion in
+ * run_nested() without pumping events, so leaving count_cycles=false avoids
+ * pure overhead (flip to true if debugging an infinite loop in a nested call). */
 struct GuestThreadCtx {
     Pvz2Env env;
     Dynarmic::A32::Jit jit;
@@ -356,42 +320,33 @@ struct GuestCallSetup {
 void apply_call_setup(Dynarmic::A32::Jit &jit, Pvz2Env &env, pvz2_elf_image_t *img,
                       const GuestCallSetup &setup);
 
-/* Runs a call to completion.
- *
- * A single jit.Run() is NOT a whole call: GetTicksRemaining() hands out at most
- * kPcSampleSlice ticks, so Run() returns on a spent slice just as readily as on
- * the halt sentinel. Taking r0 after one Run() therefore read a half-finished
- * callback's registers whenever it needed more than a slice -- a comparator
- * returning garbage mid-qsort, silently. */
+/* Runs a nested guest call to completion across multiple jit.Run() slices.
+ * A single jit.Run() can return early when kPcSampleSlice expires, so reading
+ * r0 after one Run() would return mid-call garbage on longer callbacks. */
 void run_nested(Dynarmic::A32::Jit &jit, Pvz2Env &env);
 
-/* Same, but pumping the host between slices and optionally sampling the PC --
- * the variant every top-level call uses. */
+/* Same as run_nested(), but pumps host events and optionally samples PC
+ * between slices. Used for all top-level calls. */
 Dynarmic::HaltReason run_jit_sliced(Dynarmic::A32::Jit &jit, Pvz2Env &env);
 
 /* --- session-wide setup ----------------------------------------------------- */
 
-/* Must precede the first Jit: UserConfig captures the page table pointer at
- * construction, and the Jits are long-lived.
+/* Builds the flat page table before any Jit is constructed (UserConfig
+ * captures the pointer at init).
  *
- * Every entry holds img->mem itself rather than img->mem + page_base, which
- * pairs with UserConfig::absolute_offset_page_table: the JIT then indexes
- * page_table[vaddr >> 12][vaddr] instead of [vaddr >> 12][vaddr & 0xFFF],
- * dropping two instructions AND a scratch register from every emitted guest
- * load and store. The two must agree -- an entry of img->mem + page_base with
- * the flag on would read one page further for every page. */
+ * Each entry stores img->mem (not img->mem + page_base) to match
+ * UserConfig::absolute_offset_page_table, so the JIT indexes
+ * page_table[vaddr >> 12][vaddr] directly and saves two instructions plus a
+ * scratch register per guest load/store. */
 void build_page_table(pvz2_elf_image_t *img);
 
-/* Drops a page back onto the callback path so the MemoryWrite callbacks -- and
- * therefore the watchpoint -- see accesses to it again. Costs that one page its
- * inline access; everything else keeps it. */
+/* Clears a page table entry so MemoryWrite callbacks (and watchpoints) fire
+ * for accesses to that page. Only that page loses fast-path inline access. */
 void unmap_page_for_watch(std::uint32_t vaddr);
 
-/* Binds every imported symbol to its handler in src/dependencies/. Sized to the
- * FULL trampoline capacity, not just the imports actually present:
- * make_guest_callback() hands out indices past trampoline_count at startup, and
- * the table is never resized afterwards (guest threads index it concurrently,
- * so growing it under them would be a data race on the buffer itself). */
+/* Maps every imported symbol to its handler in src/dependencies/. Pre-sized to
+ * full trampoline capacity because make_guest_callback() allocates slots past
+ * trampoline_count and the table cannot be resized while guest threads read it. */
 void build_import_handler_cache(pvz2_elf_image_t *img);
 
 /* Points the trampolines of a few hot imports (memcmp, wcscmp, memcpy, __aeabi_memclr*)
@@ -412,21 +367,18 @@ bool join_leftover_guest_threads(GuestRuntime *rt);
 
 /* --- entering guest code ----------------------------------------------------
  *
- * Three shapes, and the difference between them has bitten this project twice:
- *   run_export      -- an exported Java_* symbol, looked up by name
- *   run_at_offset   -- a RegisterNatives-only native: r0 is the fake JNIEnv*
- *   run_guest_call  -- an ordinary C++ method: r0 is `this`
- * Calling a C++ method through run_at_offset puts the JNI environment in `this`
- * and branches into the JNI dispatch table within a few instructions. */
+ * Three entry conventions:
+ *   run_export     - exported Java_* symbol looked up by name
+ *   run_at_offset  - RegisterNatives-only native (r0 = fake JNIEnv*)
+ *   run_guest_call - regular C++ method (r0 = `this`)
+ * Passing a C++ method to run_at_offset puts JNIEnv* in `this` and crashes
+ * immediately on the first vtable/member access. */
 void run_init_array(pvz2_elf_image_t *img, GuestRuntime *rt);
 void run_jni_onload(pvz2_elf_image_t *img, GuestRuntime *rt);
 void run_export(pvz2_elf_image_t *img, GuestRuntime *rt, const char *entry_name,
                 std::uint32_t arg2 = 0, std::uint32_t arg3 = 0);
-/* `per_frame` suppresses the banner and result line unless [log] verbose is on.
- * There are thousands of those calls and ten of the others, whose timings ARE
- * the boot report. It is a parameter rather than a guess from the label, which
- * is what it used to be -- a strncmp against "Native_onDrawFrame" that silently
- * stopped covering the per-frame calls the moment a version added another. */
+/* `per_frame` suppresses per-call banner/result logs unless [log] verbose=1,
+ * keeping boot timings readable without relying on fragile label matching. */
 void run_guest_call(pvz2_elf_image_t *img, GuestRuntime *rt, const char *label,
                     std::uint32_t offset, std::uint32_t r0,
                     const std::vector<std::uint32_t> &extra_args, bool per_frame = false);
@@ -434,15 +386,10 @@ void run_at_offset(pvz2_elf_image_t *img, GuestRuntime *rt, const char *label,
                    std::uint32_t offset, const std::vector<std::uint32_t> &extra_args,
                    bool per_frame = false);
 
-/* What the last top-level guest call actually cost.
- *
- * The one measurement that separates the two ways a frame loop can look alive
- * and produce nothing: a frame costing a handful of imports and ~0 ticks means
- * the engine is bailing out at the top of onDrawFrame and never reaching its
- * update; a frame costing thousands means it IS running and the problem is
- * downstream, in what it draws. Both look identical from outside -- the window
- * is black and the heartbeat keeps ticking -- and they have nothing in common
- * as bugs. */
+/* Cost metrics for the last top-level guest call. Useful for diagnosing a
+ * black screen: near-zero imports/ticks means onDrawFrame bailed out early,
+ * while thousands of imports means the engine is running and the issue is in
+ * rendering. */
 struct CallStats {
     std::uint32_t import_calls = 0;
     std::uint32_t jni_calls = 0;

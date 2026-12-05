@@ -264,17 +264,11 @@ void ui_process_events(DexCall &d) {
     for (std::size_t i = 0; i < records.size(); ++i) {
         d.c.write8(buf + kEventRecordsOffset + (std::uint32_t)i, records[i]);
     }
-    /* All of this is [log] input=1 (or verbose=1) only. It used to print the "delivered" line
-     * unconditionally, which spammed a normal (input=0) run with a line per
-     * frame that had any event. The per-record breakdown was already gated;
-     * now the summary line is too. */
+    /* Logged only when [log] input=1 or verbose=1. */
     if (count != 0 && diagnostics::input_trace()) {
         d.c.log("[input] f=%d delivered %u event(s), %u bytes", diagnostics::current_frame() + 1,
                 (unsigned)count, (unsigned)records.size());
-        /* Spell out every record. Needed whenever input "does nothing" -- it
-         * separates "the host never sent it" from "the engine was handed it and
-         * ignored it", which no amount of staring at the engine's handlers can
-         * distinguish. */
+        /* Dump each record to tell apart "host didn't send it" vs "engine ignored it". */
         log_records(d, records);
     }
     if (count != 0 && diagnostics::verbose()) {
@@ -285,25 +279,13 @@ void ui_process_events(DexCall &d) {
     d.ret_bool(count != 0);
 }
 
-/* void Device_ShowKeyboard(...) / void Device_ShowNumericKeyboard()
- * void Device_HideKeyboard() / boolean Device_IsKeyboardShowing()
+/* Device_ShowKeyboard / ShowNumericKeyboard / HideKeyboard / IsKeyboardShowing.
  *
- * On a device these drive the soft keyboard through InputMethodManager. Here
- * they drive SDL's text input: main.c polls pvz2_input_keyboard_wanted() and
- * calls SDL_StartTextInput/SDL_StopTextInput accordingly, which is what makes
- * SDL_TEXTINPUT events start arriving.
- *
- * ShowNumericKeyboard is new in 4.5.2 and was the whole of why the age-gate
- * screen did nothing: the "AGE" field asks for it on tap, it was unhooked, so
- * SDL text input never turned on and no typing reached the box. On a device the
- * only difference from the plain keyboard is setUseNumericKeyboard(true), i.e.
- * which soft IME appears; on PC the digits come from the same physical keyboard
- * either way and the engine's numeric field filters non-digits itself, so it
- * maps to the identical "text input on".
- *
- * IsKeyboardShowing used to be left unhooked because "neither is true here" --
- * correct while there was no keyboard at all, wrong now: the engine gates the
- * name-entry flow on it, so it has to reflect the real state. */
+ * Maps Android's soft IME hooks to SDL text input (polled in main.c via
+ * pvz2_input_keyboard_wanted()). ShowNumericKeyboard (added in 4.5.2 for the
+ * age-gate field) uses the same physical keyboard path since the engine filters
+ * non-digits itself. IsKeyboardShowing must report the real state because the
+ * name-entry UI checks it. */
 void show_keyboard(DexCall &d) {
     pvz2_input_set_keyboard_wanted(1);
     d.c.log("[input] engine asked for the keyboard -- SDL text input on");
@@ -922,22 +904,17 @@ void open_url(DexCall &d) {
  * These end up in save files, analytics payloads and the version display. */
 void product_version(DexCall &d) { d.ret_string(pvz2_config()->product_version_string); }
 
-/* Everything below is a [game] key in config.ini rather than a literal here --
- * see config.h's package_name/activity_name/device_name/hardware_model/
- * os_version/currency_symbol/currency_code/product_version_string. package_name
- * in particular is read by dex/hooks/purchase_driver.cpp too, so the two can
- * never disagree the way this hook and that file's own copy used to. */
+/* Identity fields backed by [game] keys in config.ini (see config.h).
+ * package_name is shared with dex/hooks/purchase_driver.cpp. */
 void product_version_string(DexCall &d) { d.ret_string(pvz2_config()->product_version_string); }
 void currency_symbol(DexCall &d) { d.ret_string(pvz2_config()->currency_symbol); }
-/* Info_SysGetUserCurrencyCode -- the ISO 4217 code (e.g. "USD"). Unhooked it
- * returned null, and the in-app store treats a null currency as "store not
- * configured", which surfaces as the "Service Unavailable" purchase dialog. */
+/* ISO 4217 currency code (e.g. "USD"); returning null causes the store to show
+ * "Service Unavailable". */
 void currency_code(DexCall &d) { d.ret_string(pvz2_config()->currency_code); }
 void package_name(DexCall &d) { d.ret_string(pvz2_config()->package_name); } /* matches the real .obb name */
 void activity_name(DexCall &d) { d.ret_string(pvz2_config()->activity_name); }
-/* Both come from [game] user_locale in config.ini (default "en_US"). The country
- * is the part after '_', upper-cased, so the two can never disagree -- a locale
- * of es_AR yields country AR without a second setting to keep in sync. */
+/* Derived from [game] user_locale (default "en_US"); country_code is the
+ * uppercased suffix after '_' (e.g. es_AR -> AR). */
 void user_locale(DexCall &d) { d.ret_string(pvz2_config()->user_locale); }
 void country_code(DexCall &d) {
     const std::string locale = pvz2_config()->user_locale;

@@ -1,19 +1,10 @@
-/* libGLESv2.so / libGLESv1_CM.so -- the OpenGL ES entry points.
+/* libGLESv2.so / libGLESv1_CM.so OpenGL ES shims.
  *
- * PvZ2 uses BOTH: fixed-function GLES1 calls (glMatrixMode, glLoadMatrixf,
- * glShadeModel, glTexCoordPointer) alongside the GLES2 shader pipeline, which
- * is why the host context is a desktop GL compatibility profile rather than a
- * pure ES one.
- *
- * Each handler unpacks the guest registers and calls the host GL entry point
- * directly. There used to be a gfx/gles_compat layer in between: 114 functions
- * of which 112 were `gl_bind_texture(t,x) { glBindTexture(t,x); }` -- a rename
- * and nothing more -- so following a GL call meant hopping through a file that
- * never did any work, and 41 of those wrappers were never called at all. The
- * two that looked like translation only cast float to double, which the
- * compiler already does at the call site. Desktop GL IS the translation target
- * here; the only genuine ES-vs-desktop work in this port is the GLSL dialect
- * rewrite (see gl_glShaderSource) and the viewport fix (see gl_glViewport).
+ * PvZ2 mixes fixed-function GLES1 (glMatrixMode, glLoadMatrixf, glShadeModel,
+ * glTexCoordPointer) with GLES2 shaders, so the host uses a desktop GL
+ * compatibility profile. Handlers call host GL directly; the only ES-to-desktop
+ * translation needed is GLSL shader patching (gl_glShaderSource) and the
+ * composite viewport fix (gl_glViewport).
  */
 
 #include <pvz2native/dependencies/dependency.h>
@@ -576,34 +567,21 @@ void gl_glDrawElements(GuestCall &c) {
 void gl_glViewport(GuestCall &c) {
     std::uint32_t x = c.arg(0), y = c.arg(1), w = c.arg(2), h = c.arg(3);
 
-    /* A zero-width viewport makes every subsequent draw a no-op the driver
-     * accepts without error, which is how a whole pass can silently disappear.
+    /* Work around a zero-width composite viewport bug: the engine renders the
+     * scene into an offscreen FBO (e.g. 0,0,1365,768), then binds framebuffer 0
+     * with viewport (0,0,0,1280) to composite, causing all composite draws to
+     * be silently discarded. sub_ABC650 reads x/y/w/h from a 124-byte-stride
+     * render-state cache shifted by one slot (cause unknown).
      *
-     * Every frame does exactly this: the scene is rendered into an FBO with a
-     * correct viewport (0,0,1365,768), then the engine binds framebuffer 0 --
-     * the window -- with viewport (0,0,0,1280) and composites. Width 0, so
-     * nothing ever reaches the screen. The values come from sub_ABC650, which
-     * reads x/y/w/h out of a render-state cache at stride 124; w lands on what
-     * should be y and h on what should be w, i.e. the cached entry is one slot
-     * out. Where that shift comes from is still unknown.
-     *
-     * Overriding with the drawable size was tried once BEFORE the boot was
-     * fixed and dismissed as "changed nothing visible" -- correctly, back then:
-     * no resource group had loaded, so there was nothing to composite. Now the
-     * menu's textures do load, which makes the substitution worth having.
-     * [gl] no_viewport_fix=1 restores the uncorrected behaviour. */
+     * [gl] no_viewport_fix=1 disables this override. */
     const bool disabled = pvz2_config()->gl_no_viewport_fix != 0;
     const std::uint32_t dw = pvz2_surface_width();
     const std::uint32_t dh = pvz2_surface_height();
     const bool have_drawable = !disabled && dw != 0 && dh != 0;
 
-    /* Any viewport on framebuffer 0 is a composite to the window, and it must
-     * fill the window whatever size it is now -- otherwise a maximised or
-     * dragged window shows the fixed-resolution picture in one corner. The
-     * engine sizes this viewport from its own render resolution (or leaves it
-     * zero-width, the original bug below), neither of which tracks the real
-     * window, so override it with the current drawable size. Scene passes into
-     * an offscreen FBO keep their own viewport untouched. */
+    /* Always match framebuffer 0's viewport to the live window size so the
+     * final composite fills resized/maximized windows (offscreen FBO passes
+     * keep their own viewport). */
     if (have_drawable && g_bound_fbo.load(std::memory_order_relaxed) == 0) {
         if (x != 0 || y != 0 || w != dw || h != dh) {
             static std::atomic<std::uint32_t> budget{3};
@@ -1038,17 +1016,11 @@ void gl_glCompressedTexImage2D(GuestCall &c) {
         }
     }
 
-    /* ETC1: decode to RGB8 on the CPU and upload uncompressed, so it no longer
-     * matters whether this driver exposes ETC1/ETC2 at all. Every non-RGBA PvZ2
-     * texture takes this path -- backgrounds, plants, the lot -- and passing ETC1
-     * straight through is exactly what left them black on drivers that reject the
-     * format. A per-thread scratch buffer avoids re-allocating a few MB on every
-     * texture; GL runs on one thread, but thread_local costs nothing anyway. */
+    /* ETC1 textures (backgrounds, plants, etc.): try ETC2 hardware passthrough
+     * first (ETC2 is a superset of ETC1, saving CPU decode and 5/6 VRAM). If
+     * the driver rejects it on the first upload, fall back to CPU RGB8 decode
+     * using a thread_local scratch buffer to avoid repeated allocations. */
     if (internalformat == 0x8D64 /* GL_ETC1_RGB8_OES */) {
-        /* ETC2 is a superset of ETC1 with identical block size and decoding for ETC1 data, so a
-         * driver that lists COMPRESSED_RGB8_ETC2 can take the blocks as they are: no CPU
-         * decode, and 1/6 of the video memory. The first upload is checked with glGetError;
-         * if the driver refuses it, the CPU decode below takes over for good. */
         if (etc2_passthrough_ok()) {
             const bool first = !g_etc2_checked.exchange(true);
             if (first) (void)glGetError();

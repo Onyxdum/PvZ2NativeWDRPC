@@ -1,10 +1,4 @@
-/* Frame pacing -- see include/pvz2native/gfx/frame_limiter.h.
- *
- * Split out of main.c for the same reason as video_mode.c: the loop only wants
- * "wait until the next frame is due", and the reasoning behind the wait (why
- * vsync stays on under a finite cap, why the deadline is absolute rather than a
- * per-frame sleep) is worth keeping in one place.
- */
+/* Frame pacing (see include/pvz2native/gfx/frame_limiter.h). */
 
 #include <pvz2native/gfx/frame_limiter.h>
 #include <pvz2native/log.h>
@@ -18,26 +12,20 @@
 #include <immintrin.h>
 #endif
 
-/* Performance-counter ticks one frame is allowed to take; 0 means uncapped. */
+/* Target ticks per frame (0 = uncapped). */
 static Uint64 g_frame_ticks = 0;
 static Uint64 g_perf_freq = 1;
 
-/* Absolute deadline for the next present, in performance-counter ticks. Kept
- * absolute and advanced by exactly one frame each time so that a wait which
- * returns early (SDL_Delay only resolves to a millisecond) is compensated by
- * the next one, and the long-run average lands on the requested rate. 0 until
- * the first wait anchors it. */
+/* Absolute deadline for the next present in performance-counter ticks (0 until
+ * anchored on the first wait). Advancing an absolute deadline by one frame
+ * keeps the long-run average accurate despite SDL_Delay's ~1 ms granularity. */
 static Uint64 g_next_frame = 0;
 
-/* Vsync stays ON under a finite cap: it is what keeps the presented frame
- * whole (no tearing), and the wait below only has to do anything when the
- * cap is BELOW the refresh rate. So the effective rate is min(cap, refresh),
- * and the default 120 changes nothing for the usual 60 Hz display -- it only
- * bites on a 120/144/240 Hz one, where the old code let the engine redraw at
- * the panel's full rate for no visible gain. Adaptive vsync first (no stutter
- * when a frame misses vblank), plain vsync if the driver lacks it. "Unlimited"
- * has to mean unlimited, so vsync goes too -- leaving it on would cap the loop
- * at the refresh rate and make 0 a synonym for whatever the monitor does. */
+/* Keep vsync on whenever a finite FPS cap is active to prevent tearing
+ * (effective rate = min(cap, monitor refresh); on 60 Hz panels the 120 FPS
+ * default is a no-op, while 120/144/240 Hz panels are capped). Prefer adaptive
+ * vsync (-1) to avoid stutter on missed vblanks, falling back to plain vsync (1).
+ * When uncapped (0), disable vsync too so "unlimited" isn't silently monitor-capped. */
 static void apply_swap_interval(void) {
     if (g_frame_ticks == 0) {
         SDL_GL_SetSwapInterval(0);
@@ -94,10 +82,8 @@ void pvz2_frame_limit_wait(void) {
 
     g_next_frame += g_frame_ticks;
 
-    /* Already past the new deadline: the machine is running slower than the cap,
-     * or the loop just came back from a stall (a load screen, a window drag).
-     * Re-anchor instead of carrying the missed deadlines forward, which would
-     * make the loop sprint through a burst of unpaced frames to "catch up". */
+    /* If we fell behind (slow hardware, loading stall, window drag), re-anchor
+     * instead of bursting unpaced frames to catch up. */
     const Uint64 after = SDL_GetPerformanceCounter();
     if (g_next_frame < after) g_next_frame = after + g_frame_ticks;
 }

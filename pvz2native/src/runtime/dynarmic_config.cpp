@@ -1,7 +1,4 @@
-/* The emulator: dynarmic's configuration, one JIT per guest thread, and the
- * primitives that enter guest code. See runtime/dynarmic_config.h for why this
- * layer holds no address into libPVZ2.so.
- */
+/* Dynarmic JIT setup, per-thread contexts, and guest entry helpers. */
 
 #include <pvz2native/runtime/dynarmic_config.h>
 #include <pvz2native/diagnostics/verbose.h>
@@ -53,18 +50,8 @@ std::uint32_t g_watch_lo = 0;
 std::uint32_t g_watch_hi = 0;
 std::uint32_t g_watch_budget = 0;
 
-/* Imported-symbol handlers, cached by trampoline id.
- *
- * Every import arrives as "SVC #idx", and idx is stable for the life of the
- * process -- but the dispatcher used to re-resolve the NAME through a string
- * hash map on every single call. That is affordable at a few thousand calls and
- * absurd at the real volume: ResourceManager::Init issues millions of
- * __aeabi_memset calls (the compiler emits one per struct field), each of which
- * was re-hashing the same fourteen characters before doing four bytes of work.
- *
- * Sized once, before any guest code runs, and never resized: guest threads
- * index it concurrently, so growing it under them would be a data race on the
- * buffer itself. */
+/* Import handlers indexed by trampoline id (SVC #idx). Sized once before guest
+ * code runs and never resized since guest threads read it concurrently. */
 std::vector<ImportHandler> g_import_handlers;
 
 pvz2_elf_image_t *g_image = nullptr;
@@ -76,19 +63,9 @@ ImportHandler resolve_import(std::uint32_t idx) {
     return idx < g_import_handlers.size() ? g_import_handlers[idx] : nullptr;
 }
 
-/* --- direct guest memory, without a host call per access -------------------
- *
- * Left unconfigured, dynarmic reaches guest memory only through the
- * UserCallbacks MemoryRead/MemoryWrite entry points -- a devirtualized host
- * call for every single LDR/STR the guest executes. Since img->mem is one flat
- * buffer covering the whole address space, an identity page table lets the JIT
- * inline those accesses as `page_table[vaddr >> 12][vaddr & 0xFFF]` instead,
- * and the callbacks then only serve what the table leaves unmapped (everything
- * at or above mem_size), which is exactly the range in_bounds() rejects.
- *
- * Entries are only installed for whole pages inside mem_size; the loader
- * allocates PVZ2_MEM_GUARD_SLACK past it so an unaligned wide access in the
- * final page stays inside the allocation. */
+/* Flat page table for inline guest memory access. Unmapped pages (>= mem_size)
+ * fall back to MemoryRead/MemoryWrite callbacks. Only whole pages inside
+ * mem_size are mapped; PVZ2_MEM_GUARD_SLACK covers unaligned accesses at the end. */
 using Pvz2PageTable = std::array<std::uint8_t *, Dynarmic::A32::UserConfig::NUM_PAGE_TABLE_ENTRIES>;
 std::unique_ptr<Pvz2PageTable> g_page_table;
 
@@ -100,19 +77,14 @@ Dynarmic::A32::UserConfig make_arm_user_config(GuestRuntime *rt, Pvz2Env *env,
     config.callbacks = env;
     config.global_monitor = &rt->monitor;
     config.processor_id = processor_id;
-    /* Inline guest memory accesses -- see build_page_table(). Null (the config
-     * opt-out) simply leaves every access on the callback path. */
+    /* Inline guest memory accesses (see build_page_table()); null falls back to callbacks. */
     config.page_table = g_page_table.get();
-    /* Every entry is img->mem, so the offset within the "page" is the whole
-     * guest address. Saves a `mov`+`and` and, more usefully, the second scratch
-     * register the JIT would otherwise reserve for the masked offset in every
-     * load and store it emits. Set together with build_page_table(); see there. */
+    /* Each entry stores img->mem so the JIT indexes directly by full guest address,
+     * saving mask instructions and a scratch register per load/store. */
     config.absolute_offset_page_table = true;
 
-    /* Tick accounting, and whether this context is worth its price -- see
-     * GuestThreadCtx. Off means AddTicks/GetTicksRemaining are never called, so
-     * Run() returns only when something halts it, which is exactly how
-     * run_nested() drives worker threads and nested callbacks anyway. */
+    /* See GuestThreadCtx: false skips AddTicks/GetTicksRemaining overhead on
+     * worker threads and nested callbacks. */
     config.enable_cycle_counting = count_cycles;
 
     /* All of dynarmic's SAFE optimizations: block linking, the return-stack

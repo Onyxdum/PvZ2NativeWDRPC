@@ -879,7 +879,6 @@ static void draw_screen(SDL_Window *window) {
     if (g_screen_scroll < 0) g_screen_scroll = 0;
     if (g_screen_scroll > max_scroll) g_screen_scroll = max_scroll;
 
-    /* Scissor to list region */
     glEnable(GL_SCISSOR_TEST);
     glScissor((GLint)lx, (GLint)(win_h - ly - lh), (GLsizei)lw, (GLsizei)lh);
 

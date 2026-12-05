@@ -7,30 +7,19 @@
 
 namespace pvz2native {
 
-/* Everything about the game binary that is not the same in every build.
+/* Per-version offsets and metadata for libPVZ2.so.
  *
- * The harness itself -- the JIT, the libc/GLES/JNI shims, the heap, the audio
- * bridge -- is version-agnostic: it implements Android, and Android does not
- * change between two PvZ2 releases. What DOES change is every address inside
- * libPVZ2.so, and those used to be hex literals inlined at their use sites, so
- * supporting a second release meant editing the middle of the boot logic. They
- * all live here now, and adding a version is adding one entry to kVersions.
+ * The runtime and shims are version-agnostic; only addresses inside libPVZ2.so
+ * change between releases, so adding a new build means adding an entry to
+ * kVersions. Raw offsets are unavoidable for lifecycle natives because
+ * JNI_OnLoad registers them via RegisterNatives instead of exporting Java_*
+ * symbols.
  *
- * The lifecycle natives are the reason raw offsets are unavoidable at all:
- * JNI_OnLoad registers them with RegisterNatives, so unlike the Java_* exports
- * they never appear in the dynamic symbol table and cannot be looked up by name.
+ * 0 means "not mapped for this version". Missing required `native` offsets are
+ * fatal; missing diagnostic/optional offsets simply disable that feature.
  *
- * 0 means "not mapped for this version". Callers must treat it as such:
- * `natives` are required and a missing one is a hard error, while a missing
- * diagnostic offset just turns that diagnostic off.
- *
- * kVersions fills this in with DESIGNATED initialisers (.native = {...}), and a
- * new entry must too. Every field here is an interchangeable uint32 offset, so a
- * positional aggregate that omits one block -- or a member added in the middle of
- * one -- shifts everything after it with nothing for the compiler to complain
- * about; the symptom is a branch into the middle of an unrelated function. Naming
- * each field makes an omitted one simply absent, and absent means 0, which is
- * already the contract above. */
+ * Always populate kVersions with designated initializers (.native = {...}) so
+ * omitted fields stay 0 and adding new fields cannot silently shift offsets. */
 struct GameSymbols {
     const char *version;
 
@@ -45,83 +34,48 @@ struct GameSymbols {
         std::uint32_t on_surface_changed;
         std::uint32_t on_draw_frame;
 
-        /* PumpMessageQueue: drains the lifecycle event queue and dispatches it.
-         *
-         * 0 when the version has no such native. 1.6 does not: it drains the
-         * queue at the top of onDrawFrame itself. 4.5.2 split the two apart, and
-         * its onDrawFrame ONLY draws -- so failing to call this leaves every
-         * applicationDidBecomeActive/WillBecomeForeground sitting in the queue
-         * forever, the driver stuck in its paused state, and every frame taking
-         * a fixed-cost branch that updates nothing. The window stays black with
-         * no error anywhere; the giveaway is a frame that costs the same ticks
-         * every time and makes zero imports. */
+        /* PumpMessageQueue: drains and dispatches the lifecycle event queue.
+         * 0 on 1.6 (its onDrawFrame drains the queue directly). 4.5.2+ split it
+         * out, so skipping this leaves applicationDidBecomeActive stuck in the
+         * queue and the driver paused forever (black screen, constant ticks, 0 imports). */
         std::uint32_t pump_message_queue;
 
-        /* Native_createNativeApplicationLifecycleObserver: new in 9.6.1, 0 for
-         * 1.6 and 4.5.2. It is registered in a JNINativeMethod array of its own,
-         * so the Java side calls it explicitly during startup, and this build
-         * moved work there -- its Native_applicationDidFinishLaunching is now a
-         * bare `BX LR`, where 4.5.2's did something. Called right after
-         * GameAppInitialize, which is where Java constructs the observer.
-         *
-         * If a 9.6.1 boot misbehaves in the lifecycle, this speculative call is
-         * the first thing to try removing: the ORDER is inferred from the name
-         * and from what the natives around it became, not read off a trace. */
+        /* Native_createNativeApplicationLifecycleObserver: 9.6.1+ only (0 on
+         * 1.6/4.5.2). Registered in its own JNINativeMethod table and called
+         * right after GameAppInitialize, taking over work that 4.5.2 did in
+         * Native_applicationDidFinishLaunching (now a bare BX LR). Note: call
+         * order was inferred from the name and surrounding natives, not traced. */
         std::uint32_t create_lifecycle_observer;
 
         /* Native_NotifySurfaceChange / NotifyAppRunning / NotifyFocusChange,
-         * each `(Z)V`. New in 9.6.1; 0 for 1.6 and 4.5.2, which have no such
-         * natives. On Android the activity calls them from its surface and
-         * focus callbacks -- so this port, which IS that activity, must too.
+         * each `(Z)V` (9.6.1+ only; 0 on 1.6/4.5.2). Each sets a byte on the
+         * app driver (surface +326, running +325, focus +324).
          *
-         * They are not optional, and skipping them fails SILENTLY. Each writes
-         * one byte into the app driver (surface -> +326, running -> +325,
-         * focus -> +324, all zero from the driver's constructor).
-         * HandleApplicationDidBecomeActive -- the handler PumpMessageQueue
-         * dispatches for applicationDidBecomeActive -- opens with
-         *
-         *     if (surface == 0) return;
-         *     if (running == 0 && focus == 0) return;
-         *
-         * and only past that guard does it clear the driver's "skip the frame"
-         * byte at +316. onDrawFrame tests exactly that byte and, when set, takes
-         * a branch that updates and draws nothing. So without these three the
-         * engine boots perfectly, drains its queue, and then runs a fixed-cost
-         * empty frame forever: measured as `0 imports, 0 jni, 1052 ticks`,
-         * identical every frame, with a black window and no error anywhere.
-         * The giveaway in the log is a MISSING line -- "HandleApplicationWill-
-         * BecomeForeground" appears, "HandleApplicationDidBecomeActive" does
-         * not, because that debug print sits after the guard. */
+         * HandleApplicationDidBecomeActive returns early if surface == 0 or
+         * (running == 0 && focus == 0), never clearing the skip-frame byte at
+         * +316. Skipping these leaves the engine running empty frames forever
+         * (0 imports, 0 jni, ~1052 ticks, black window; log shows
+         * HandleApplicationWillBecomeForeground but not DidBecomeActive). */
         std::uint32_t notify_surface_change;
         std::uint32_t notify_app_running;
         std::uint32_t notify_focus_change;
     } native;
 
-    /* How many dummy words precede (width, height) in the onSurfaceChanged
-     * call -- i.e. how many of r1..r3 the JNI preamble eats before the real
-     * arguments start.
-     *
-     * A per-version value because the two builds genuinely differ, and getting
-     * it wrong is silent: the engine reads whichever registers it expects and
-     * derives its whole projection matrix from them, so a shift by one register
-     * produces a plausible-looking window with a poisoned transform rather than
-     * a crash. 4.5.2's is the textbook static-native shape -- its body reads r2
-     * and r3 -- and was read off the decompilation, not assumed. */
+    /* Number of dummy register args before (width, height) in onSurfaceChanged
+     * (varies by build; 4.5.2 reads r2/r3). Getting this wrong silently corrupts
+     * the projection matrix rather than crashing. */
     std::uint32_t surface_changed_pad;
 
-    /* Engine globals, as offsets into the .so. `app` is the LawnApp the
-     * SexyAppFramework constructor stores (dword_D55650 in 1.6); `app_driver`
-     * is the separate AndroidAppDriver pointer the surface/frame natives
-     * actually dereference (dword_DC8FD4) -- they are NOT the same object, and
-     * assuming they were cost a long hunt once already. */
+    /* Engine globals (offsets into .so):
+     *   app        - LawnApp* stored by SexyAppFramework ctor (dword_D55650 in 1.6)
+     *   app_driver - AndroidAppDriver* used by surface/frame natives (dword_DC8FD4);
+     *                separate object from `app`. */
     struct {
         std::uint32_t app;
         std::uint32_t app_driver;
 
         /* GOT slots / globals the Rich Presence, credits and pause readers walk.
-         * They used to be 4.5.2 literals at their use sites (dex hooks, liblog,
-         * patches), so on any other build they read whatever happened to sit at
-         * those offsets. 0 = not mapped: every reader then reports "unknown".
+         * 0 = not mapped: every reader then reports "unknown".
          *   lawn_app_got   -- GOT slot holding &LawnApp (deref twice for the app).
          *   gsm_got        -- GOT slot holding &GameStateManager.
          *   world_map_slot -- global holding the world-map manager (node id at +0x84). */
@@ -147,20 +101,16 @@ struct GameSymbols {
         std::uint32_t string_ctor;
     } fn;
 
-    /* Engine natives the PORT calls back INTO -- the reverse of `native`. These
-     * are the C++ implementations behind Java `native` methods, registered by
-     * RegisterNatives, that a Java class fires as a completion callback. This
-     * port IS that Java class (see dex/hooks/), so it has to invoke them itself.
+    /* Native callbacks invoked by our Java shims (dex/hooks/).
      *
-     * AndroidHttpTransaction's five-entry JNINativeMethod array, in order:
+     * AndroidHttpTransaction's JNINativeMethod order:
      *   HttpReceivedResponse / HttpReceivedData / HttpTransactionComplete /
      *   HttpTransactionError / HttpTransactionCleanup.
      * Response/Complete/Error take (JNIEnv*, jobject, jlong nativeTransaction)
-     * and only ENQUEUE onto the ring buffer PumpMessageQueue drains -- cheap and
-     * safe to call nested from Start(). Data also takes (jbyteArray, jint len).
-     * Without Error (or a full success sequence), every HTTP request hangs
-     * forever: on a device Java times out after 30s and fires Error; here Start()
-     * has to do that itself. 0 when not mapped. */
+     * and only enqueue onto PumpMessageQueue's ring buffer, so they are safe to
+     * call nested from Start(). Data also takes (jbyteArray, jint len).
+     * Calling Error (or a full response sequence) is required or requests hang
+     * forever. 0 = not mapped. */
     struct {
         std::uint32_t http_received_response;
         std::uint32_t http_received_data;
@@ -269,24 +219,15 @@ struct GameSymbols {
          * starts the same sequence. Offset of the object itself; 0 = not mapped. */
         std::uint32_t rs_default_state;
 
-        /* The receipt verdict, which takes two instructions because the engine
-         * only ever reaches a "purchase finished" state through its validation
-         * server. Both are `MOV Rd, #imm` and 0 means not mapped.
-         *
-         * A completed payment is put on the broker's pending list, and the broker
-         * hands the item over only once that record reads (finished, validated).
-         * Only the server sets validated: the HTTP reply's "$.validation" must
-         * say "passed". This port has no network, so left alone the purchase
-         * hangs on "Purchasing Stuff..." forever waiting for that reply.
-         *
-         *   local_receipt  -- the `MOV R1, #1` in the thunk whose only caller is
-         *                     OnPaymentComplete, meaning "POST the receipt and
-         *                     wait". Rewritten to `MOV R1, #0`: finish now.
-         *   receipt_verdict-- the `MOV R0, #0` in that finish-now branch, which
-         *                     writes "not validated". Rewritten to `MOV R0, #1`.
-         * Together they are exactly the outcome of a server answering "passed",
-         * without the round trip. Patching only the first ends at the engine's
-         * "Unable to contact store" dialog, which is that branch being honest. */
+        /* Two `MOV Rd, #imm` patches for offline receipt validation (0 = not mapped).
+         * Normally the purchase broker waits for the server's HTTP reply
+         * ("$.validation": "passed") before delivering items, which hangs on
+         * "Purchasing Stuff..." offline.
+         *   local_receipt  - `MOV R1, #1` in the OnPaymentComplete thunk ("POST
+         *                    and wait"); patched to `MOV R1, #0` (finish locally).
+         *   receipt_verdict- `MOV R0, #0` in the finish-locally branch ("not
+         *                    validated"); patched to `MOV R0, #1` ("passed").
+         * Patching only local_receipt hits "Unable to contact store". */
         std::uint32_t purchase_local_receipt;
         std::uint32_t purchase_receipt_verdict;
         std::uint32_t purchase_delivery_gate;
@@ -357,66 +298,38 @@ struct GameSymbols {
         std::uint32_t player_info_vtable2;
     } patch;
 
-    /* What diagnostics/guest_probe reads to explain a frame that draws nothing.
-     * All optional: zeroed out, dump_frame_gate reports what it can and skips
-     * the rest. These were 9.6.1 literals inside guest_probe.cpp, which put .so
-     * addresses outside this file -- the one thing symbols.cpp promises not to
-     * allow -- and which the probe then applied to whatever build was loaded:
-     * 4.5.2 has a non-zero app_driver global, so it ran and printed 9.6.1's
-     * field offsets against a 4.5.2 object. Plausible numbers, all meaningless. */
+    /* Optional offsets used by diagnostics/guest_probe to diagnose blank frames
+     * (0 = skip that field). */
     struct {
-        /* Byte flags in the AndroidAppDriver that gate whether a frame draws.
-         * Read off onDrawFrame's body and HandleApplicationDidBecomeActive. */
+        /* Byte flags in AndroidAppDriver gating whether onDrawFrame draws. */
         std::uint32_t gate_skip_frame;
         std::uint32_t gate_focus;
         std::uint32_t gate_running;
         std::uint32_t gate_surface;
 
-        /* Where the driver sits inside the app object: SexyAppBase's constructor
-         * stores it there, so *(app + this) finds the driver even while the
-         * driver's own global is still unpublished -- which is exactly the state
-         * the probe exists to explain. */
+        /* Offset of AndroidAppDriver* inside LawnApp, so the probe can find the
+         * driver before its global is published. */
         std::uint32_t app_driver_field;
 
-        /* Sexy::AndroidAppDriver's vtable, the slot holding the thunk that
-         * publishes `this` into the driver global, and that thunk itself.
-         *
-         * The vtable base is derived by hand from the {offset_to_top, typeinfo}
-         * header, and a plausible-but-wrong base makes every slot index wrong
-         * while still looking right -- so the probe verifies it against the live
-         * object's vptr instead of trusting the arithmetic. That check is only
-         * possible because all three are given together. */
+        /* AndroidAppDriver vtable, the slot holding the thunk that publishes
+         * `this` to app_driver, and the thunk address. Checked against the live
+         * object's vptr to catch wrong manual vtable base math. */
         std::uint32_t driver_vtable;
         std::uint32_t publish_slot;
         std::uint32_t publish_thunk;
 
-        /* The Sexy::AndroidAsyncIOFileDriver global, and THE bisector for a boot
-         * that never publishes the app driver.
-         *
-         * SexyAppBase's constructor creates this object and stores it here, then
-         * -- a few instructions later, in the same constructor -- creates the
-         * AndroidAppDriver at app + app_driver_field. So the two together say
-         * exactly how far that constructor got, which is the one thing a black
-         * first frame does not otherwise reveal:
-         *
-         *   this 0, driver 0 -- the constructor died BEFORE either, i.e. inside
-         *                       the base-class chain above SexyAppBase;
-         *   this != 0, drv 0 -- it died between the two, a span of ~20 lines;
-         *   both != 0        -- the constructor finished, so the failure is
-         *                       downstream of it and nothing in the app-
-         *                       construction tree is to blame.
-         *
-         * Worth reading even when everything works: the framework's own
-         * "is there a resources.xml?" probe, which runs immediately after the
-         * constructor returns, dereferences this global with NO null check. A
-         * constructor that died leaves it 0 and that probe then walks a vtable
-         * of zeroes -- so a failure anywhere above reappears as the executed
-         * void, several frames from its cause. */
+        /* Sexy::AndroidAsyncIOFileDriver global. Created in SexyAppBase's ctor
+         * right before AndroidAppDriver (app + app_driver_field), so comparing
+         * the two bisects boot crashes:
+         *   file_driver == 0, driver == 0 -> died before either (base ctor)
+         *   file_driver != 0, driver == 0 -> died between the two (~20 lines)
+         *   both != 0                     -> ctor finished; failure is later
+         * Note: the post-ctor resources.xml probe dereferences this without a
+         * null check, so an early ctor failure surfaces as a null vtable call. */
         std::uint32_t file_driver;
     } probe;
 
-    /* Field offsets for the touch diagnostic -- see diagnostics/input_probe.
-     * All optional: zeroed out, the probe simply reports nothing. */
+    /* Optional offsets for diagnostics/input_probe (0 = disabled). */
     struct {
         std::uint32_t driver;        /* app_driver value -> driver          */
         std::uint32_t scaler;        /* driver -> coordinate scaler         */
@@ -431,50 +344,29 @@ struct GameSymbols {
         std::uint32_t vt_touch_move;
     } input;
 
-    /* First 8 bytes at native.on_draw_frame and native.game_app_initialize.
-     * Detection compares these rather than trusting a file size: if they match,
-     * the two most important offsets in the table are proven right on this exact
-     * binary, and a mismatch is caught before we branch into the middle of some
-     * unrelated function. */
+    /* First 8 bytes at native.on_draw_frame and native.game_app_initialize,
+     * used to identify the binary safely instead of relying on file size. */
     std::uint64_t fingerprint_draw_frame;
     std::uint64_t fingerprint_game_app_init;
 
-    /* The object arguments Native_GameAppInitialize declares, in order, NOT
-     * counting the leading (JNIEnv*, jobject thiz): thiz is always
-     * AndroidGameApp and the caller supplies it.
-     *
-     * Per-version because the list genuinely changed. 1.6 and 4.5.2 declare
-     * eight and pass an AndroidFacebookDriver third; 9.6.1 declares seven and
-     * has no Facebook driver at all. Reusing the old list on 9.6.1 would shift
-     * cloud, GooglePlay* and notification each down one register -- and this is
-     * the exact mistake that once made the engine call
-     * Graphics_GetScreenSizeInPixels on the wrong fake object, corrupting the
-     * screen size instead of failing. Read it off the JNI signature string in
-     * the JNINativeMethod table, never guessed.
-     *
-     * Every version must fill this in. It used to be optional, with nullptr
-     * meaning "the historical eight" and engine/lifecycle.cpp holding that list
-     * as a fallback -- which put per-version data outside this file, against the
-     * rule at the top of symbols.cpp, and duplicated seven of the eight names. */
+    /* Object arguments to Native_GameAppInitialize in order, excluding the
+     * leading (JNIEnv*, jobject thiz). Must match the JNI signature in the
+     * JNINativeMethod table (1.6/4.5.2 take 8 with AndroidFacebookDriver third;
+     * 9.6.1 takes 7 with no Facebook driver). A mismatch shifts arguments by one
+     * register and silently breaks JNI calls like Graphics_GetScreenSizeInPixels. */
     const char *const *game_app_init_args;
     std::uint32_t game_app_init_arg_count;
 };
 
-/* thiz, the leading jobject every build's Native_GameAppInitialize takes and
- * which therefore is not in the per-version lists above. */
+/* Leading `thiz` jobject class for Native_GameAppInitialize (omitted from the
+ * per-version lists above). */
 extern const char *const kGameAppClass;
 
-/* Identifies the loaded image against the built-in table.
- *
- * Returns false when nothing matches, having logged the candidates it tried and
- * what it found instead -- which is the report someone adding a version needs.
- * Booting anyway would mean calling whatever happens to sit at another build's
- * offsets, so the caller must refuse to start. */
+/* Matches the loaded .so against kVersions. Returns false (after logging the
+ * mismatch) if unrecognized; callers must abort rather than boot with wrong offsets. */
 bool game_symbols_detect(const pvz2_elf_image_t *img);
 
-/* The detected table. Before a successful detect it is all zeroes with
- * version "unknown", so a stray read cannot hand out a plausible-looking
- * address. */
+/* Active symbol table (all zeroes / version "unknown" before detect succeeds). */
 const GameSymbols &sym();
 
 }  // namespace pvz2native

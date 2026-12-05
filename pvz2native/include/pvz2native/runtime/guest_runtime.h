@@ -123,21 +123,19 @@ struct GuestRuntime {
      * cond_wait can wake and unwind before their Jit is destroyed. */
     std::atomic<bool> shutting_down{false};
 
-    /* Set the moment translate_path() redirects a guest "main.rsb" path to
-     * the real .obb -- the observable that tells the frame loop the engine
-     * reached its own RSB load path (doc 9.23). */
+    /* Set when translate_path() redirects a guest "main.rsb" open to the real
+     * .obb, signaling that the engine reached its RSB load path (doc 9.23). */
     std::atomic<bool> rsb_touched{false};
 
-    /* Index of the .obb's contents, used to answer the engine's
-     * Resources_GetAssetFileInfo JNI call with a real (path, offset, length)
-     * triple. Built on first use -- parsing 588 RSG headers costs a few ms,
-     * and nothing before the RSB load needs it. */
+    /* Lazily built index of the .obb contents used to answer
+     * Resources_GetAssetFileInfo with (path, offset, length). Parsing ~588 RSG
+     * headers takes a few ms, so we defer it until first use. */
     std::mutex rsb_index_lock;
     RsbIndex rsb_index;
     bool rsb_index_tried = false;
 
-    /* Host zlib behind the guest's inflate/deflate imports -- the engine
-     * decompresses RSG payloads (and every .PTX texture) through them. */
+    /* Host zlib state backing guest inflate/deflate imports (RSG payloads and
+     * .PTX textures). */
     GuestZlib zlib;
 
     uint32_t alloc_fake_handle();
@@ -148,9 +146,8 @@ struct GuestRuntime {
     std::string class_name_of_object(uint32_t obj_addr);
     std::string class_name_of_handle(uint32_t class_handle);
 
-    /* JNI NewObject/AllocObject: a distinct non-null handle tagged with its
-     * class. Returning 0 here (which is what the unimplemented default used to
-     * do) hands the engine a null jobject it then stores and cannot call. */
+    /* JNI NewObject/AllocObject: returns a unique non-null handle tagged with
+     * its class (returning 0 gives the engine a null jobject it later tries to call). */
     uint32_t new_object(uint32_t class_handle);
 
     /* Returns false if method_id isn't one of ours (e.g. exhausted the fake

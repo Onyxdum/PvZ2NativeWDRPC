@@ -748,7 +748,6 @@ extern "C" int pvz2_add_to_steam(char *msg_out, int msg_cap, const char *locale)
             if (bak) bak.write(reinterpret_cast<const char*>(vdf_bytes.data()), vdf_bytes.size());
         }
 
-        // Build new shortcut
         VdfShortcut ns;
         ns.set_int("appid", appid);
         ns.set_string("AppName", app_name);
@@ -839,7 +838,6 @@ extern "C" void pvz2_check_steam_shortcut_prompt(void) {
         return;
     }
 
-    // Get localized strings
     const pvz2_config_t *cfg = pvz2_config();
     const char *locale = (cfg && cfg->user_locale[0]) ? cfg->user_locale : "es_ES";
     const SteamStrings &str = get_strings_for_locale(locale);

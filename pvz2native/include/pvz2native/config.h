@@ -41,28 +41,23 @@ typedef struct pvz2_gamepad_bind {
     char bind_name[64];
 } pvz2_gamepad_bind_t;
 
-/* Runtime configuration, read once from config.ini in the portable data folder
- * (next to the .exe, or next to the .AppImage — see pvz2_host_data_path()).
+/* Runtime configuration loaded from config.ini in the portable data folder
+ * (next to the .exe / .AppImage; see pvz2_host_data_path()).
  *
- * Every debug switch defaults OFF, so a plain build (no config.ini at all) is
- * quiet and fast. The .ini is the ONLY source of truth -- the old PVZ2_*
- * environment variables are no longer consulted. See config.cpp for the parser
- * and pvz2_config_load() for how defaults and path resolution are filled in.
- *
- * C-callable on purpose: main.c (the SDL host loop) is C, and the dependency /
- * runtime shims that read these flags are C++. Both include this one header. */
+ * Debug switches default to 0. config.ini is the only source of settings
+ * (PVZ2_* env vars are unused). Exposed as C so main.c and the C++ shims share
+ * one header. */
 typedef struct pvz2_config {
-    /* [log] -- what the harness prints. */
+    /* [log] */
     int verbose;        /* boot banners + frame-stamped [java]/[engine]/[state] timeline; implies input logging */
     int trace;          /* per-import-call trace (~57MB/run, very loud) */
     int pc_sample;      /* [pc-sample]/[HOT] instruction sampling + hot-frame slicing */
     int input;          /* per-event touch/key logging + a frame heartbeat */
     int console;        /* show console/log output (1) or stay quiet (0); on Windows also shows/hides the console window */
-    /* Empty unless [log] logfile is uncommented. Relative names resolve against
-     * the executable folder, same as [paths] so/obb. */
+    /* Empty unless [log] logfile is set. Relative paths resolve from the exe dir. */
     char log_file[512];
 
-    /* [runtime] -- how the emulator behaves. */
+    /* [runtime] */
     int no_page_table;        /* route guest memory through the slow callback path */
     unsigned heap_quarantine; /* hold the N most-recently-freed heap blocks out of reuse */
     /* 1 = re-copy OBB Packages into userdata/CDN.<tag> every launch (overwrite).
@@ -74,7 +69,7 @@ typedef struct pvz2_config {
     char force_date[32];    /* [runtime] force_date: "YYYY-MM-DD [HH:MM[:SS]]" local time the game sees; empty = real clock */
     int lod_force_repeat;   /* 1 = the daily pinata party can be replayed (progress/uid-order patches + completed-field reset) */
 
-    /* [gl] -- rendering diagnostics. */
+    /* [gl] */
     int gl_debug_clear;     /* force a loud clear colour instead of the engine's black */
     int gl_no_viewport_fix; /* disable the zero-size viewport substitution */
     int gl_flat_fragment;   /* replace every fragment shader body with a constant colour */
@@ -82,13 +77,10 @@ typedef struct pvz2_config {
     int gl_no_etc2;         /* always decode ETC1 on the CPU, never hand it to the GPU as ETC2 */
     int cloud_icon;         /* draw the cloud icon instead of the PopCap "P" on the main menu */
 
-    /* [game] -- what the engine is told about the "device".
-     *
-     * The Java locale, e.g. "en_US" or "es_AR". Info_SysGetUserLocale returns it
-     * verbatim, and Info_SysGetCountryCodeString derives the country from the
-     * part after '_'. It steers currency, store region and localized text; a
-     * value the .obb has no translation for just falls back to English, so any
-     * <lang>_<REGION> string is safe. Empty -> "en_US". */
+    /* [game]
+     * Java locale (e.g. "en_US", "es_AR"). Returned by Info_SysGetUserLocale;
+     * Info_SysGetCountryCodeString takes the part after '_'. Controls currency,
+     * store region, and text (unknown locales fall back to English). Empty -> "en_US". */
     char user_locale[32];
 
     /* Emulated in-app purchases. When on, the store reports itself available and
@@ -102,14 +94,10 @@ typedef struct pvz2_config {
      * recorded when off; only the popup/SFX are suppressed. Default on. */
     int achievement_notifications;
 
-    /* Identity strings the engine asks Java for -- end up in save files, the
-     * fabricated purchase receipt and analytics payloads. package_name is the
-     * one with a correctness requirement: ResourceManager builds the RSB path
-     * the engine looks for from packageName + versionCode, so it must name
-     * whatever .obb [paths] obb actually points at, or boot fails with "RSB
-     * Initialization failed" (see the .obb-mismatch note in config.cpp).
-     * dex/hooks/purchase_driver.cpp reads the same field for the receipt JSON's
-     * packageName, so the two can never disagree again. */
+    /* Device/app identity strings returned to the engine (used in saves,
+     * receipts, and analytics). package_name must match the .obb configured in
+     * [paths] obb or ResourceManager fails with "RSB Initialization failed".
+     * Also read by dex/hooks/purchase_driver.cpp for receipt JSON. */
     char package_name[64];
     char activity_name[96];
     char device_name[64];
@@ -129,66 +117,42 @@ typedef struct pvz2_config {
      * replay if nobody is searching). 0 = always play against recorded replays / AI. */
     int battlez_live;
 
-    /* [video] -- how the window and the guest surface are sized.
-     *
-     * mode picks the launch resolution when width/height are left at 0:
-     *   "auto"   -- match the primary display's ASPECT at a moderate base height
-     *               (kAutoBaseHeight), so proportions are right without the GPU
-     *               cost of a full-native surface. The default.
-     *   "native" -- match the display's full resolution.
-     * An explicit width AND height (both > 0) override mode and are used verbatim.
-     * The window is always resizable and the engine re-fits on resize, so this is
-     * only the STARTING size. fullscreen starts the window borderless-fullscreen
-     * (F11 toggles it at runtime either way). */
+    /* [video]
+     * Launch resolution when width/height are 0:
+     *   "auto"   - match display aspect at PVZ2_AUTO_BASE_HEIGHT (default)
+     *   "native" - full display resolution
+     * Explicit width & height (> 0) override mode. The window is always
+     * resizable; fullscreen starts borderless-fullscreen (F11 toggles). */
     char video_mode[16];
     int video_width;
     int video_height;
     int video_fullscreen;
 
-    /* SDL display index the window opens on / the "auto"/"native" modes measure
-     * against (0 = primary, matching SDL's own numbering). Always re-checked
-     * against SDL_GetNumVideoDisplays() before use -- an index that no longer
-     * exists (a monitor unplugged since it was chosen) silently falls back to 0
-     * rather than failing to create a window. See pvz2_effective_display(). */
+    /* Target SDL display index (0 = primary). Validated via
+     * pvz2_effective_display() so an unplugged monitor falls back to 0. */
     int video_display;
 
-    /* Frame-rate cap, in presented frames per second.
-     *
-     * The engine advances its simulation from the wall clock (gettimeofday), not
-     * from a frame count, so presenting fewer frames does NOT slow the game
-     * down -- it only stops the loop from re-running onDrawFrame as fast as the
-     * CPU allows and pinning a core at 100%.
-     *
-     *   > 0 -- pace the loop to at most this many frames per second. Vsync stays
-     *          on, so the rate that actually reaches the screen is the LOWER of
-     *          this and the display's refresh rate.
-     *   0   -- no cap at all: vsync is switched off too and frames are presented
-     *          as fast as the machine manages (tearing, one core saturated).
-     * Anything negative reads as 0. Default 60 -- stated once, in kSettings in
-     * config.cpp, which is also what the generated config.ini is written from. */
+    /* FPS cap (simulation runs on wall clock via gettimeofday, so capping
+     * doesn't slow the game):
+     *   > 0 : cap to min(fps_limit, display refresh) with vsync on
+     *   <= 0: uncapped with vsync off
+     * Default 60 (defined in kSettings in config.cpp). */
     int fps_limit;
     int lock_cursor; /* Confine cursor to game window (0=off, 1=on) */
 
-    /* What AndroidHttpProxy.GetNetworkStatus() reports to the engine:
-     *   0 -- no network        1 -- mobile        2 -- Wi-Fi
-     *
-     * Default 0 (none): boot must stay offline or the loading screen waits on
-     * real-network downloads this port cannot fetch. After DidBecomeActive the
-     * hook promotes none -> wifi after DidBecomeActive so LoD/map online gates
-     * open against OBB Packages. Stay offline through surface or loading hangs.
-     * Set mobile/wifi explicitly to force that
-     * answer even during boot (can hang if CDN isn't fully seeded). Purchases
-     * do not need this -- see game/patches.h. */
+    /* Return value of AndroidHttpProxy.GetNetworkStatus():
+     *   0 = none, 1 = mobile, 2 = Wi-Fi
+     * Defaults to 0 so boot stays offline (otherwise loading hangs waiting on
+     * downloads). After DidBecomeActive the hook promotes 0 -> 2 so LoD/map
+     * gates work against OBB Packages. Purchases don't need this (see patches.h). */
     int network_status;
 
-    /* Persist the engine's key/value store (its SharedPreferences equivalent) to
-     * save_dir, so settings that must survive a restart -- the age gate above
-     * all -- actually do. Off makes every launch a clean first run. Default ON. */
+    /* Persist the engine's SharedPreferences key/value store to save_dir (e.g.
+     * age gate). 0 starts every launch fresh. Default 1. */
     int persist_saves;
 
-    /* [discord] -- Rich Presence (see presence.h). Off unless enabled AND a
-     * client_id (the Application ID from discord.com/developers) is set. The
-     * two file names are relative to the executable's folder unless absolute. */
+    /* [discord] Rich Presence (see presence.h). Requires enabled=1 and a valid
+     * client_id. Relative file paths resolve from the executable directory. */
     int discord_enabled;
     char discord_client_id[32];
     char discord_image[64];  /* large_image key uploaded under Rich Presence > Art Assets */

@@ -5,28 +5,19 @@
 
 #include <pvz2native/elf32/elf32_loader.h>
 
-/* Everything the harness fabricates in guest memory below the loaded image.
+/* Guest memory layout below the loaded .so image.
  *
- * The .so is placed at PVZ2_SO_BASE (0x00100000) and the import trampolines at
- * PVZ2_TRAMPOLINE_BASE (0x00001000). The ~1MB gap between them is free real
- * estate, and the harness fills it with structures the guest must be able to
- * read and call: the fake JNIEnv and JavaVM vtables, opaque JNI handles, scratch
- * for fabricated jstrings, and the placeholder objects passed to
- * Native_GameAppInitialize.
+ * The .so loads at PVZ2_SO_BASE (0x00100000) and import trampolines sit at
+ * PVZ2_TRAMPOLINE_BASE (0x00001000). The ~1 MB gap between them holds
+ * harness-owned structures the guest reads or calls: fake JNIEnv/JavaVM
+ * vtables, opaque JNI handles, scratch space for fake jstrings, and the
+ * placeholder objects passed to Native_GameAppInitialize.
  *
- * Those addresses used to be declared in six different files -- dex/dex.h,
- * runtime/guest_runtime.h, dependencies/libc_unistd.cpp, engine/boot.cpp,
- * engine/lifecycle.cpp and the loader's own private #defines -- so no single
- * place said what the layout was, and nothing checked that two regions did not
- * overlap. Two of them were already only 0x800 apart with no note saying so.
- * Collecting them here costs nothing at runtime and makes an overlap a build
- * error instead of memory corruption with no plausible symptom.
+ * Defining every region here lets static_assert catch overlaps at compile time.
  *
- * Everything here is an ADDRESS in the emulated space. The opaque token
- * namespaces (guest fd tokens, FILE* cookies) are NOT addresses even though they
- * are also small integers -- see kFdTokenBase in guest_runtime.h. They are never
- * dereferenced, so they may numerically overlap this map without meaning
- * anything, and they deliberately do.
+ * Note: opaque token namespaces (guest fd tokens, FILE* cookies; see
+ * kFdTokenBase in guest_runtime.h) are not guest addresses and are never
+ * dereferenced, so numerical overlap with this map is harmless.
  */
 
 namespace pvz2native {
@@ -55,9 +46,8 @@ constexpr std::uint32_t kFakeHandleEnd = 0x00005800;
 constexpr std::uint32_t kJniTableAddr = 0x00006000;
 constexpr std::uint32_t kJniStubsAddr = 0x00006800;
 constexpr std::uint32_t kJniEnvPtrAddr = 0x00007000;
-/* Ceiling the two blocks above are sized against. The real table is ~233 entries
- * (jni_slot_count()); this is the largest it may grow to before it would run
- * into the next region, and dex::install() is what fills it. */
+/* Max entries for the table/stub blocks above (real table is ~233 entries via
+ * jni_slot_count(), populated by dex::install()). */
 constexpr std::uint32_t kJniTableSlots = 512;
 
 /* --- the fake JavaVM ------------------------------------------------------ *
@@ -71,9 +61,8 @@ constexpr std::uint32_t kJavaVmSlots = 8;
 
 /* --- scratch -------------------------------------------------------------- *
  *
- * Fabricated argument payloads that outlive the call taking them: the jstring
- * bytes for EAIO's documents path, and anything else make_fake_jstring needs a
- * home for during boot. */
+ * Persistent argument buffers for boot calls (e.g. jstring bytes for EAIO's
+ * documents path and other make_fake_jstring allocations). */
 constexpr std::uint32_t kScratchAddr = 0x00009000;
 constexpr std::uint32_t kScratchSize = 0x00001000;
 

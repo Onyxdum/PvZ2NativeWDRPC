@@ -1,5 +1,4 @@
-/* Reading a guest global, and handing the guest a std::string -- see
- * diagnostics.h. */
+/* Guest global inspection and std::string helpers (see diagnostics.h). */
 
 #include <pvz2native/diagnostics/diagnostics.h>
 #include <pvz2native/log.h>
@@ -31,11 +30,7 @@ std::uint8_t rd8(pvz2_elf_image_t *img, std::uint32_t addr) {
     return (addr != 0 && addr < img->mem_size) ? img->mem[addr] : 0;
 }
 
-/* Everything this probe needs to know about the loaded build comes from
- * sym().probe -- see GameSymbols. It used to be a block of 9.6.1 literals right
- * here, which was both a .so address outside game/ and an active misreport: 4.5.2
- * has a non-zero app_driver global, so the probe ran on it and printed 9.6.1's
- * field offsets against a 4.5.2 object. Plausible numbers, all meaningless. */
+/* Build-specific offsets come from sym().probe (see GameSymbols). */
 
 }  // namespace
 
@@ -45,14 +40,10 @@ void dump_frame_gate(pvz2_elf_image_t *img, const char *when) {
 
     const std::uint32_t driver = rd32(img, img->so_base + driver_global);
 
-    /* Said loudly, because a NULL driver makes the byte columns LIE in a way
-     * that looks like success: `driver + 326` degenerates to absolute address
-     * 326, so a write and a read both land in guest low memory and agree with
-     * each other. The engine does the same thing -- it dereferences NULL, walks
-     * a vtable of zeros and BLXes to address 0, where zeroed memory decodes as
-     * ANDEQ r0,r0,r0 (a NOP) until it reaches the trampoline table at 0x1000 and
-     * halts. That is what a frame costing a fixed ~1052 ticks with zero imports
-     * actually is: not a short-circuit branch, an executed void. */
+    /* Warn explicitly when driver == 0: otherwise `driver + offset` reads
+     * zeroed low memory. The engine itself hits the same trap on NULL (walking
+     * a zeroed vtable and branching to 0, where zeros decode as ANDEQ r0,r0,r0
+     * until reaching the trampoline table at 0x1000 — ~1052 ticks, 0 imports). */
     if (driver == 0) {
         pvz2_log("[gate] %-22s driver=[0x%08x] is NULL -- nothing has published the "
                     "AndroidAppDriver; the byte columns below read absolute low memory, NOT the "
@@ -75,19 +66,12 @@ void dump_frame_gate(pvz2_elf_image_t *img, const char *when) {
                     when, img->so_base + driver_global, driver, sym().version);
     }
 
-    /* The app, and the driver hanging off it. These two split the failure in
-     * half at a glance:
-     *   app == 0        -- the framework constructor never finished, so nothing
-     *                      downstream of it ran either;
-     *   app != 0, drv 0 -- SexyAppBase's constructor died before building the
-     *                      driver;
-     *   both != 0, but the driver GLOBAL above still 0 -- the object exists and
-     *                      simply was never published, i.e. AndroidAppDriver::
-     *                      SexyAppRun (which ends in that store) was not reached. */
-    /* How far SexyAppBase's constructor got, which is the question a NULL driver
-     * global cannot answer on its own -- see GameSymbols::probe::file_driver for
-     * how to read the pair. Printed before the app line because when the answer
-     * is "it died in the base chain" the app object does not exist yet either. */
+    /* Print file_driver first (see GameSymbols::probe::file_driver) to bisect
+     * how far SexyAppBase's ctor got before printing app/driver:
+     *   app == 0            -> framework ctor never finished
+     *   app != 0, drv == 0  -> SexyAppBase ctor died before creating driver
+     *   both != 0, global 0 -> driver exists but AndroidAppDriver::SexyAppRun
+     *                          never published it */
     if (p.file_driver != 0) {
         const std::uint32_t fdrv = rd32(img, img->so_base + p.file_driver);
         pvz2_log("[gate] %-22s file_driver=[0x%08x]=0x%08x  (%s)", when,

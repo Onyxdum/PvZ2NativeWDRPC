@@ -7,45 +7,31 @@
 extern "C" {
 #endif
 
-/* How big the drawing surface is. One value, one setter, four readers.
+/* Shared drawing surface dimensions.
  *
- * This used to be three separate stores plus two locals in main.c, and every one
- * of them always held the same number:
+ * Read by four separate layers that don't include each other:
+ *   runtime  - passed to onSurfaceChanged
+ *   dex      - returned by Graphics_GetScreenSizeInPixels
+ *   libgles  - fallback in gl_glViewport when the composite viewport is 0x0
+ *   main.c   - denominator for touch coordinate mapping
  *
- *   runtime::window_width/height     what onSurfaceChanged is passed
- *   dex::screen_width/height         what Graphics_GetScreenSizeInPixels answers
- *   libgles g_drawable_w/h           what gl_glViewport substitutes for a zero
- *                                    -size composite viewport
- *   main.c g_win_w/h                 the denominator of the touch mapping
- *
- * They existed because those four layers must not include each other, not
- * because the value differs -- so session.cpp fanned the same pair out by hand,
- * in two places (startup and resize), and a fifth reader meant remembering a
- * third. Two of the three stores were also plain (non-atomic) ints written from
- * the SDL thread and read from the frame thread. Their defaults had drifted apart
- * too: 960x540 in runtime, 1280x720 in dex, 0x0 in the GL layer -- so whichever
- * layer was read before the fan-out ran answered a different resolution.
- *
- * C-callable because main.c (the SDL host loop) is C and the readers are C++,
- * same arrangement as config.h.
+ * Written on the SDL thread and read on the frame thread. Exposed as C so
+ * main.c can call it directly alongside the C++ readers (same as config.h).
  */
 
-/* The live surface size, in pixels. Called by the host: once before the session
- * starts, then on every window resize. Safe from any thread. */
+/* Current surface size in pixels. Set once before the session starts and
+ * updated on window resize. Thread-safe. */
 void pvz2_surface_set(uint32_t width, uint32_t height);
 uint32_t pvz2_surface_width(void);
 uint32_t pvz2_surface_height(void);
 
-/* The touch coordinate space, frozen at the FIRST pvz2_surface_set -- i.e. the
- * launch resolution -- and never updated afterwards.
+/* Touch coordinate space, latched on the first pvz2_surface_set() call (the
+ * launch resolution) and never changed on resize.
  *
- * This is not a caching trick, it is what the engine does: LawnApp's touch scaler
- * keys off mOrigScreenWidth, which SetWidthHeight fills in once at startup and
- * the resize path never revisits. onSurfaceChanged updates the projection but not
- * that. So window pixels must always be mapped back into this fixed space; making
- * it follow the window (identity mapping) puts every click in the wrong place
- * once the window is not exactly the launch size. Freezing it here rather than in
- * the host means no caller has to remember the rule. */
+ * LawnApp's touch scaler uses mOrigScreenWidth, which SetWidthHeight sets once
+ * at startup and never updates on resize (onSurfaceChanged only updates the
+ * projection). Window coordinates therefore always need to be mapped back into
+ * this initial space, or clicks drift after any resize. */
 uint32_t pvz2_touch_space_width(void);
 uint32_t pvz2_touch_space_height(void);
 

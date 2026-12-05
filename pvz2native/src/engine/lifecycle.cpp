@@ -1,6 +1,6 @@
-/* The RegisterNatives-only lifecycle natives, in the order AndroidGameApp.java
- * drives them. None of these appear in the dynamic symbol table -- JNI_OnLoad
- * registers them at runtime -- which is why they are reached by offset. */
+/* RegisterNatives-only lifecycle callbacks, invoked in AndroidGameApp.java
+ * order. Because JNI_OnLoad registers them dynamically instead of exporting
+ * symbols, they are called by offset. */
 
 #include <pvz2native/engine/engine.h>
 
@@ -21,32 +21,20 @@ namespace rt_ = pvz2native::runtime;
 
 /* Native_GameAppInitialize.
  *
- * It is declared in AndroidGameApp.java as an INSTANCE native, so JNI hands it
- * (JNIEnv*, jobject thiz, arg0..arg7) -- NINE values, not eight. Passing only
- * the eight declared arguments shifted every object down one register: the
- * engine took our "surfaceView" as `thiz` and our "httpProxy" as the surface
- * view, so Graphics_GetScreenSizeInPixels was invoked on the wrong fake object
- * and left LawnApp's mOrigScreenWidth/Height reading uninitialised array
- * memory. thiz goes first.
+ * Declared as an instance native in AndroidGameApp.java, so JNI passes
+ * (JNIEnv*, jobject thiz, arg0..argN). `thiz` must go first; omitting it shifts
+ * every argument down one register and makes Graphics_GetScreenSizeInPixels hit
+ * the wrong object, leaving LawnApp::mOrigScreenWidth/Height uninitialized.
  *
- * The class names are ground-truthed against the native method declaration in
- * classesdex/com/popcap/SexyAppFramework/AndroidGameApp.java and tagged with
- * tag_object_class(), so GetObjectClass/GetMethodID/CallXxxMethod on these
- * objects resolve to real (class, method) pairs instead of opaque handles. */
+ * Class names match AndroidGameApp.java and are tagged via tag_object_class()
+ * so GetObjectClass/GetMethodID/Call*Method resolve properly. */
 void run_game_app_initialize(pvz2_elf_image_t *img, GuestRuntime *rt) {
-    /* Which objects this build declares is per-version data, so it lives in the
-     * version table with every other per-version fact -- see GameSymbols. This
-     * file used to keep the 1.6/4.5.2 list of eight as a local fallback, which
-     * both duplicated the 9.6.1 list it differs from by one entry and broke
-     * symbols.cpp's rule that adding a release touches nothing outside it. */
+    /* Per-version argument list from GameSymbols. */
     const char *const *arg_classes = sym().game_app_init_args;
     const std::uint32_t arg_count = sym().game_app_init_arg_count;
 
-    /* Refusing loudly, not silently. GameAppInitialize is the call that gives the
-     * engine its surface view and http proxy; running it with the wrong number of
-     * objects shifts every one down a register and corrupts the screen size
-     * instead of failing, which is precisely the bug this list exists to prevent.
-     * A version table entry without a list is a mistake in that entry. */
+    /* Refuse to guess a signature: a wrong argument count shifts registers and
+     * silently corrupts the screen size instead of failing cleanly. */
     if (arg_classes == nullptr || arg_count == 0) {
         pvz2_log("[engine] %s has no game_app_init_args -- refusing to call "
                  "Native_GameAppInitialize with a guessed signature",
@@ -76,21 +64,13 @@ void run_game_app_initialize(pvz2_elf_image_t *img, GuestRuntime *rt) {
     }
     rt_::run_at_offset(img, rt, "Native_GameAppInitialize", sym().native.game_app_initialize, args);
 
-    /* It returns jboolean, and on a device AndroidGameApp.java refuses to start
-     * when that is false -- this port used to discard it and carry on.
+    /* Returns jboolean (AndroidGameApp.java aborts on false). On failure, it
+     * short-circuited partway through caching ~50 jmethodIDs (Config_*,
+     * Device_*, UI_*, Resources_*, Info_Sys*, Play_*), leaving the rest zeroed
+     * so later Java calls (e.g. Resources_GetUserDataFolder during
+     * AndroidAsyncIOFileDriver::Init) fail far from here.
      *
-     * What false means, read off the body: it registers the natives, then caches
-     * ~50 jmethodIDs in one short-circuiting chain (Config_*, Device_*, UI_*,
-     * Resources_*, Info_Sys*, Play_*), and gives up at the FIRST link that comes
-     * back 0, leaving every later slot in that cache zeroed. Nothing announces
-     * it. The engine then calls through those zeroed IDs much later and from
-     * somewhere else entirely -- AndroidAsyncIOFileDriver::Init asks for
-     * Resources_GetUserDataFolder while SexyAppBase is still constructing -- so
-     * the symptom surfaces with no trace of this call in it.
-     *
-     * Not fatal here on purpose: which links matter differs per build, and
-     * refusing to boot on a build that merely lacks one would be worse than the
-     * silence it replaces. */
+     * Logged as a warning rather than fatal since required methods vary by build. */
     if (rt_::last_call_stats().result == 0) {
         pvz2_log("[engine] Native_GameAppInitialize returned FALSE -- it abandoned its "
                  "jmethodID cache part-way, so some Java calls the engine makes later will go "
@@ -116,11 +96,8 @@ void run_application_launch(pvz2_elf_image_t *img, GuestRuntime *rt) {
                        sym().native.application_will_finish_launching, {0, 0});
     diagnostics::dump_frame_gate(img, "after WillFinishLaunching");
 
-    /* Native_createNativeApplicationLifecycleObserver -- new in 9.6.1, 0
-     * elsewhere. It runs HERE, after the framework constructor, and not right
-     * after GameAppInitialize where it was first tried: the AndroidAppDriver
-     * does not exist until WillFinishLaunching has built it, so anything that
-     * attaches or publishes that object has nothing to work with earlier. */
+    /* 9.6.1+ only (0 elsewhere). Runs after WillFinishLaunching because
+     * AndroidAppDriver doesn't exist until the framework constructor creates it. */
     if (sym().native.create_lifecycle_observer != 0) {
         rt_::run_at_offset(img, rt, "Native_createNativeApplicationLifecycleObserver",
                            sym().native.create_lifecycle_observer, {0});

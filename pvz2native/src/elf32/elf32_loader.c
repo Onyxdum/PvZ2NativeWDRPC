@@ -233,17 +233,10 @@ static int validate_header(const Elf32_Ehdr *eh, long file_size, const char *pat
     return 0;
 }
 
-/* The highest (vaddr + memsz) among a file's PT_LOAD segments, i.e. how much
- * address space mapping it will need -- read WITHOUT pulling the whole file in.
- *
- * pvz2_elf_load has to know this before it can allocate the address space, and
- * it used to get it by calling read_file() and throwing the buffer away, then
- * map_module() read the same file again from scratch. That is 18MB read twice for
- * 4.5.2 and 30MB twice for 9.6.1, on every single launch, to learn one number
- * that lives in the first few hundred bytes.
- *
- * Returns 0 on success. Diagnostics match read_file/validate_header so a bad file
- * reports the same way whichever path notices first. */
+/* Computes the highest (vaddr + memsz) across PT_LOAD segments by reading only
+ * the ELF header and program headers, avoiding loading the full 18-30 MB .so
+ * twice on startup (map_module() reads it once the address space is allocated).
+ * Returns 0 on success. */
 static int peek_load_span(const char *path, uint32_t *span_out) {
     FILE *f = fopen(path, "rb");
     if (!f) {

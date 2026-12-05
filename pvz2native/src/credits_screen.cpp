@@ -690,7 +690,6 @@ void credits_screen_handle_event(const SDL_Event *e) {
             g_key_rewind = false;
         }
     } else if (e->type == SDL_MOUSEWHEEL) {
-        /* Wheel scroll */
         g_scroll_y += (float)e->wheel.y * -45.0f;
     } else if (e->type == SDL_MOUSEMOTION) {
         int ww = 1920, wh = 1080;
@@ -767,7 +766,6 @@ void credits_screen_draw(SDL_Window *window) {
         if (g_fade_alpha > 1.0f) g_fade_alpha = 1.0f;
     }
 
-    /* Update scroll speed */
     if (!g_paused) {
         float speed = g_scroll_speed;
         if (g_key_fast_forward) speed = 250.0f;

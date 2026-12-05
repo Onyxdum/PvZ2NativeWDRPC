@@ -10,36 +10,29 @@
 
 namespace pvz2native {
 
-/* The scheme prefix SexyAppFramework stamps on every resource lookup. Two layers
- * strip it -- RsbIndex::normalize on the way to an index lookup, and
- * vfs::translate on the way to a host open -- and they each used to spell it out
- * with their own local copy and their own sizeof arithmetic. */
+/* Scheme prefix SexyAppFramework prepends to resource lookups. Stripped by
+ * RsbIndex::normalize() for index lookups and vfs::translate() for host opens. */
 constexpr char kAssetScheme[] = "ASSET:";
 constexpr std::size_t kAssetSchemeLen = sizeof(kAssetScheme) - 1;
 
-/* Index of every file packed inside the game's main RSB (the .obb).
+/* Index of files packed inside the game's main RSB (.obb).
  *
- * PvZ2 reaches its resources through an "ASSET:<path>" scheme that, on a real
- * device, AndroidGameApp.Resources_GetAssetFileInfo answers by calling
- * AssetManager.openFd() and handing native code back
- * (APK path, startOffset, length) -- assets are stored uncompressed in the
- * zip, so native just opens the APK and reads at that offset. This APK ships
- * no assets/ folder at all, so that lookup can never succeed here; everything
- * lives in the .obb instead. Because non-image entries are stored raw inside
- * the RSB, we can answer the exact same contract with (obb path, offset,
- * length) and no extraction step.
+ * PvZ2 looks up resources via "ASSET:<path>". On Android,
+ * AndroidGameApp.Resources_GetAssetFileInfo calls AssetManager.openFd() and
+ * returns (APK path, startOffset, length) for uncompressed APK entries. Here
+ * the APK has no assets/ directory and everything is in the .obb, where
+ * non-image entries are stored raw, so we return (obb path, offset, length)
+ * directly without extracting anything.
  *
  * RSB v4 layout: 0x28 rsgNumber, 0x2C rsgInfoBegin, 0x30 rsgInfoEachLength.
- * Each RSG info record holds the package name at +0, its absolute offset at
- * +0x80 and its size at +0x84. Each RSG is a self-contained "pgsr" package
- * whose payload starts at header +0x14, with a name list at +0x4C of length
- * +0x48. Names in that list use the PopCap 4-byte-per-node trie (byte0 =
- * character, 0 terminates a name; bytes 1..3 = uint24 sibling-branch offset
- * in 4-byte units), and each terminator is followed by
- * [flag][offset][size], offset being relative to the payload start. flag == 1
- * marks a texture, which carries 20 extra bytes of image info and whose
- * payload is zlib-compressed -- those are indexed but must not be served
- * raw. */
+ * Each RSG info record has the package name at +0, absolute offset at +0x80,
+ * and size at +0x84. Each RSG is a "pgsr" package with payload starting at
+ * header +0x14 and a name list at +0x4C (length at +0x48). The name list uses
+ * PopCap's 4-byte-per-node trie (byte 0 = char, 0 = terminator; bytes 1..3 =
+ * uint24 sibling offset in 4-byte units). Each terminator is followed by
+ * [flag][offset][size] (offset relative to payload start). flag == 1 is a
+ * texture with 20 extra bytes of image info and a zlib-compressed payload;
+ * those are indexed but cannot be served raw. */
 class RsbIndex {
 public:
     struct Entry {
@@ -60,21 +53,18 @@ public:
      * or without the "ASSET:" prefix). Returns nullptr if absent. */
     const Entry *find(const std::string &guest_path) const;
 
-    /* Which RSG ("resource group") the absolute .obb offset `pos` falls inside,
-     * and its name as stored in the RSB (e.g. a world's background group), or
-     * nullptr. Used by Discord Rich Presence: the engine loads whole groups by
-     * reading the .obb directly, so the group being read says what the game is
-     * about to show. */
+    /* Returns the RSG resource group name containing absolute .obb offset `pos`,
+     * or nullptr. Used by Discord Rich Presence to detect which world/screen is
+     * being loaded when the engine reads groups directly from the .obb. */
     const std::string *group_at(uint64_t pos) const;
 
-    /* The file whose payload STARTS exactly at `pos`, as stored (upper-case,
-     * '\\' separators), or nullptr. */
+    /* Returns the stored name (uppercase, '\\' separators) of the file whose
+     * payload starts at `pos`, or nullptr. */
     const std::string *file_starting_at(uint64_t pos) const;
 
-    /* The exact normalisation `find` applies, exposed for logging: strips
-     * "ASSET:", uppercases, and converts '/' to '\\' to match how names are
-     * stored in the RSB. Mirrors AndroidAssetUtils.GetAssetNameFromFileName
-     * except for its ".smf" suffixing, which only applies to APK assets. */
+    /* Normalizes a guest path the same way find() does: strips "ASSET:",
+     * uppercases, and converts '/' to '\\'. Matches AndroidAssetUtils.GetAssetNameFromFileName
+     * minus the ".smf" suffix (which only applies to APK assets). */
     static std::string normalize(const std::string &guest_path);
 
 private:

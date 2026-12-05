@@ -183,14 +183,9 @@ std::string GuestHeap::history(uint32_t x) {
 }
 
 void GuestHeap::insert_free(Block blk) {
-    /* Only the two immediate neighbours can be adjacent to this block, and
-     * the address index names both in one lookup -- so coalescing costs a
-     * lookup rather than the full sort-and-rebuild this used to do.
-     *
-     * `next` is the first free block at or after blk.addr; blk itself is not
-     * in the map yet, so everything before `next` sits below blk.addr and
-     * std::prev(next) is therefore the block that could abut it from below.
-     * That stays true after the successor is erased. */
+    /* Coalesce with immediate neighbors via the address map: `next` is the first
+     * free block at or after blk.addr, so std::prev(next) (if any) is the only
+     * block that can abut blk from below, even after erasing `next`. */
     auto next = free_by_addr_.lower_bound(blk.addr);
 
     if (next != free_by_addr_.end() && blk.addr + blk.size == next->first) {
