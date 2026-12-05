@@ -287,6 +287,22 @@ const char *difficulty_for_level() {
 void rumble_for_sound(const std::string &name) {
     if (name.size() < 6 || std::strncmp(name.c_str(), "Play_", 5) != 0) return;
     if (icontains(name, "_Stop")) return; /* the end of a looping sound, not an event */
+    if (icontains(name, "Lawnmower")) pvz2_gamepad_note_mower_sound();
+    /* [gamepad] rumble_game_sounds = 0 turns these off; rumble_off lists plants / sounds that never vibrate. */
+    const pvz2_config_t *cfg = pvz2_config();
+    if (!cfg->gamepad_rumble || !cfg->gamepad_rumble_game_sounds) return;
+    if (cfg->gamepad_rumble_off[0] != '\0') {
+        const char *p = cfg->gamepad_rumble_off;
+        while (*p) {
+            while (*p == ',' || *p == ' ' || *p == ';') ++p;
+            const char *e = p;
+            while (*e && *e != ',' && *e != ';') ++e;
+            std::string part(p, e);
+            while (!part.empty() && part.back() == ' ') part.pop_back();
+            if (!part.empty() && icontains(name, part.c_str())) return;
+            p = e;
+        }
+    }
     /* When each entry last rumbled (ms on the steady clock), for the cooldowns. */
     static std::atomic<std::int64_t> s_last[kSoundRumbleCount];
     for (std::size_t i = 0; i < kSoundRumbleCount; ++i) {

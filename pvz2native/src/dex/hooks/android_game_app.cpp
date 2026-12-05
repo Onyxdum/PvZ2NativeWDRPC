@@ -1471,6 +1471,16 @@ extern "C" int pvz2_game_on_world_map(void) {
     return pvz2native::dex::g_current_gsm_state == "GAME_WorldMap" ? 1 : 0;
 }
 
+extern "C" int pvz2_game_in_store(void) {
+    std::lock_guard<std::mutex> lk(pvz2native::dex::g_crashlytics_mu);
+    return pvz2native::dex::g_current_gsm_state == "GAME_Store" ? 1 : 0;
+}
+
+extern "C" int pvz2_game_in_zen_garden(void) {
+    std::lock_guard<std::mutex> lk(pvz2native::dex::g_crashlytics_mu);
+    return pvz2native::dex::g_current_gsm_state == "GAME_ZenGarden" ? 1 : 0;
+}
+
 extern "C" int pvz2_game_on_main_menu(void) {
     std::lock_guard<std::mutex> lk(pvz2native::dex::g_crashlytics_mu);
     return pvz2native::dex::g_current_gsm_state == "GAME_MainMenu" ? 1 : 0;

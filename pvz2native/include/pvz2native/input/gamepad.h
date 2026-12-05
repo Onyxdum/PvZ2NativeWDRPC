@@ -34,6 +34,10 @@ void pvz2_gamepad_draw(SDL_Window *window);
  * it is applied on the next pvz2_gamepad_tick. */
 void pvz2_gamepad_rumble(float low, float high, unsigned ms);
 
+/* The game played a lawn mower's launch sound (any thread). Tells the controller whether holding A on a
+ * mower launched it, which is how it learns whether the player owns the store's mower upgrade. */
+void pvz2_gamepad_note_mower_sound(void);
+
 /* Draws PvZ2-styled sculpted gold focus brackets around (x, y, w, h) in the caller's ortho projection. */
 void pvz2_gamepad_draw_focus_box(float x, float y, float w, float h, float ref_h);
 

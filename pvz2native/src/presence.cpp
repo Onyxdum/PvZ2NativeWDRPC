@@ -916,6 +916,7 @@ void resolve_activity_assets(Activity &act, const std::string &cur_level, const 
                matches("player's house")) {
         icon_key = "mundos_no_mencionados";
         if (matches("egypt") || matches("egipto")) {
+            icon_key = "antiguo_egipto"; /* its own picture (the mummy zombie) */
             world_name = (g_lang == PresLang::ES) ? "Antiguo Egipto" : "Ancient Egypt";
         } else if (matches("pirate") || matches("pirata")) {
             world_name = (g_lang == PresLang::ES) ? "Mares Piratas" : "Pirate Seas";

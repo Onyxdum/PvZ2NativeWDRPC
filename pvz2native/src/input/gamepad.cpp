@@ -8,6 +8,7 @@
 #include "pvz2native/input/input_queue.h"
 #include "pvz2native/surface.h"
 #include "pvz2native/game/symbols.h"
+#include "pvz2native/host_files.h"
 #include "gamepad_icons.h"
 
 /* main.c: hides / shows the mouse pointer over the game window. */
@@ -18,6 +19,7 @@ extern "C" void pvz2_host_set_pointer_hidden(int hidden);
 #include <SDL.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -76,6 +78,23 @@ static const float kPauseButtonH = 0.075f;
 /* 4.5.2's pause menu has no objective box: a plain brown panel (0.42..0.70 of the height) with the same three
  * buttons, higher up. */
 static const float kPauseButtonY452 = 0.752f;
+/* The music and effects sliders: their rows (fractions of the height) in each layout, the track from the centre
+ * (units of the height; the green fill starts at its left end), and how far the knob sits past the fill's end. */
+static const float kSliderY661[2] = {0.685f, 0.755f}, kSliderY452[2] = {0.553f, 0.622f};
+static const float kSliderLeft = -0.0815f, kSliderRight = 0.292f, kKnobPastFill = 0.027f;
+static const float kSliderStep = 0.040f; /* one press: about a tenth of the track */
+/* Zen Garden: 4 x 3 pots on the greenhouse tables (x from the centre in heights, y fractions of the height),
+ * and its buttons (measured at 1920x1080). */
+static const float kZenPotDx[4] = {-0.335f, -0.111f, 0.106f, 0.324f};
+static const float kZenPotY[3] = {0.398f, 0.593f, 0.796f};
+static const float kZenPotSize = 0.19f;
+/* The selection box: a little above the pot's centre and shorter than wide, so it stays off the timer and the
+ * gem button under growing pots. */
+static const float kZenBoxDy = -0.025f, kZenBoxH = 0.16f;
+/* A growing pot's gem "speed up" button, from the pot's centre (heights). */
+static const float kZenGemDx = 0.068f, kZenGemDy = 0.083f;
+static const float kZenBackX = 0.065f, kZenAlmanacX = 0.182f, kZenVaseX = 0.417f, kZenTopY = 0.051f; /* x: heights */
+static const float kZenShopFromRight = 0.083f, kZenShopY = 0.069f, kZenShovelFromRight = 0.088f, kZenShovelY = 0.926f;
 /* Main menu news carousel (EA's, 6.6.1): centred, its picture 0.285..0.632 of the height and 1.01 heights wide.
  * The right stick swipes it by this much of the height each way from the centre. */
 static const float kCarouselY = 0.458f, kCarouselSwipeH = 0.35f;
@@ -166,6 +185,26 @@ private:
     bool dialog_active() const;
     bool pause_menu_active() const;
     void pause_move(DpadDir dir);
+    /* The game's own windows outside levels (travel log, settings, "use upgrade?"...): see probe_modal. */
+    struct ModalTarget {
+        int kind;         /* 0 purple button, 1 red close X, 2 slider */
+        float x0, y0, x1, y1; /* box, fractions of the width / height */
+        float knob;       /* sliders: the knob's x (fraction of the width) */
+    };
+    std::vector<ModalTarget> modal_targets_;
+    bool modal_up_ = false;
+    int modal_focus_ = 0;
+    float modal_focus_x_ = 0.5f, modal_focus_y_ = 0.5f;
+    Uint32 modal_probe_ms_ = 0;
+    std::vector<unsigned char> modal_buf_;
+    void probe_modal(SDL_Window *window);
+    bool modal_active() const;
+    void modal_move(DpadDir dir);
+    int handle_modal_button(SDL_GameControllerButton button, bool down);
+    void pause_slider_step(int slider, int dir);
+    bool zen_active() const;
+    void zen_move(DpadDir dir);
+    int handle_zen_button(SDL_GameControllerButton button, bool down);
     void pause_button_center(int i, float *nx, float *ny) const;
     bool map_active() const;
     std::string bound_action(SDL_GameControllerButton button) const;
@@ -241,6 +280,16 @@ private:
     bool grid_was_active_ = false;
     int grid_rows_ = 0, grid_cols_ = 0;
     int grid_row_ = 3, grid_col_ = 1;
+    bool mower_held_ = false; /* A is holding a finger on a lawn mower (launch = press and hold) */
+    float mower_hold_x_ = 0.0f, mower_hold_y_ = 0.0f;
+    Uint32 mower_hold_ms_ = 0;
+public:
+    /* Whether the player owns the store's mower upgrade, learnt from the game (see mower_column_allowed). */
+    int mower_owned_ = -2; /* -2 not loaded yet, -1 unknown, 0 no, 1 yes */
+    void set_mower_owned(int v);
+    bool mower_column_allowed();
+    void tick_mower_learning();
+private:
     /* The lawn as a straight grid fitted to the [board] cells: x = ax + bx*col, y = ay + by*row. The
      * configured points are rounded to two decimals, so their spacing wobbles by a few pixels; the fit
      * gives evenly spaced tile centres and the true tile size. */
@@ -279,6 +328,22 @@ private:
     bool pause_was_active_ = false;
     int pause_focus_ = 2;
     int pause_layout_ = 0; /* 0: 6.6.1's menu (objective box), 1: 4.5.2's (brown panel only) */
+    int pause_row_ = 2;    /* 0: music slider, 1: effects slider, 2: the buttons */
+    /* The three buttons as found on screen (centre x as a fraction of the width, width in heights): their size
+     * and place change between screens ("Save and quit" in a level, "Exit to map" in the seed chooser...). */
+    bool pause_btns_found_ = false;
+    float pause_btn_cx_[3] = {}, pause_btn_w_[3] = {};
+    float pause_knob_x_[2] = {-1.0f, -1.0f}; /* the sliders' knobs (fractions of the width), -1 = unknown */
+    int zen_row_ = 0, zen_col_ = 0;
+    bool zen_card_[3][4] = {};     /* the pot shows a boost card (yellow, bottom right): A taps the card */
+    bool zen_gem_[3][4] = {};      /* the pot shows its gem "speed up" button (purple, below the pot) */
+    bool zen_bee_ = false;         /* the bee is flying over the tables, at (zen_bee_x_, zen_bee_y_) */
+    float zen_bee_x_ = 0.0f, zen_bee_y_ = 0.0f;
+    bool zen_rt_prev_ = false;
+    bool zen_loaded_ = false;      /* the garden is on screen (its green back arrow), not the loading screen */
+    /* The bee as last read, its speed (fractions per second) and where its prompt is drawn now (eased). */
+    Uint32 zen_bee_ms_ = 0, zen_bee_draw_ms_ = 0;
+    float zen_bee_vx_ = 0.0f, zen_bee_vy_ = 0.0f, zen_bee_dx_ = -1.0f, zen_bee_dy_ = 0.0f;
     float carousel_cooldown_ = 0.0f; /* main menu: time until a held right stick swipes again */
     Uint32 probe_ms_ = 0;
     std::vector<unsigned char> probe_buf_;
@@ -317,6 +382,60 @@ private:
 };
 
 GamepadModule g_gamepad;
+std::atomic<Uint32> g_mower_sound_ms{0}; /* when the game last played a mower launch sound */
+
+/* The store's mower upgrade (hold a mower to launch it): the save keeps upgrades as ids the port cannot tell
+ * apart, so the controller learns it from the game. Unknown: the selector may go onto the mowers; holding A on
+ * one that launches (its sound plays) means the upgrade is owned; holding 2.5 s with nothing means it is not,
+ * and the mower column closes. Opening the store forgets a "not owned" (it may have just been bought).
+ * Remembered in userdata/gamepad_mowers.txt; [gamepad] manual_mowers = 1 forces it on. */
+static const char *kMowerFile = "userdata/gamepad_mowers.txt";
+
+void GamepadModule::set_mower_owned(int v) {
+    if (mower_owned_ == v) return;
+    mower_owned_ = v;
+    if (v < 0) {
+        pvz2native::host_files::write(kMowerFile, {});
+    } else {
+        const char c = v ? '1' : '0';
+        pvz2native::host_files::write(kMowerFile, std::vector<std::uint8_t>{static_cast<std::uint8_t>(c)});
+    }
+    pvz2_log("[gamepad] mower upgrade: %s", v > 0 ? "owned" : v == 0 ? "not owned" : "unknown");
+}
+
+bool GamepadModule::mower_column_allowed() {
+    if (pvz2_config()->gamepad_manual_mowers) return true;
+    if (mower_owned_ == -2) {
+        const std::vector<std::uint8_t> d = pvz2native::host_files::read(kMowerFile);
+        mower_owned_ = d.empty() ? -1 : (d[0] == '1' ? 1 : d[0] == '0' ? 0 : -1);
+    }
+    return mower_owned_ != 0;
+}
+
+void GamepadModule::tick_mower_learning() {
+    if (pvz2_game_in_store()) {
+        if (mower_owned_ == 0) set_mower_owned(-1);
+        return;
+    }
+    if (mower_held_) {
+        /* Holding a mower: the longer it is held, the harder the controller shakes (full after ~1.5 s). */
+        const float held = (SDL_GetTicks() - mower_hold_ms_) * 0.001f;
+        const float k = std::min(1.0f, 0.15f + held / 1.5f * 0.85f);
+        request_rumble(0.75f * k, k, 120);
+    }
+    if (!mower_held_ || pvz2_config()->gamepad_manual_mowers) return;
+    const Uint32 now = SDL_GetTicks(), heard = g_mower_sound_ms.load();
+    if (heard != 0 && heard >= mower_hold_ms_) {
+        set_mower_owned(1);
+    } else if (now - mower_hold_ms_ > 2500 && mower_owned_ != 1) {
+        /* Held on the mower and nothing launched: no upgrade. Lift the finger and leave the mower column. */
+        set_mower_owned(0);
+        queue_touch(0.0f, PVZ2_TOUCH_UP, mower_hold_x_, mower_hold_y_);
+        mower_held_ = false;
+        if (grid_col_ == 0) grid_col_ = 1;
+        rumble_now(0.0f, 0.10f, 40);
+    }
+}
 
 static float axis_to_float(Sint16 v) {
     const float denom = 32767.0f;
@@ -1126,6 +1245,8 @@ int GamepadModule::handle_controller_button(const SDL_Event *e) {
         return 1;
     }
     if (map_active() && handle_map_button(button, down)) return 1;
+    if (modal_active() && handle_modal_button(button, down)) return 1;
+    if (zen_active() && handle_zen_button(button, down)) return 1;
     if (pause_menu_active()) {
         const DpadDir d = dpad_from_button(e->cbutton.button);
         if (d != DpadDir::None) {
@@ -1135,7 +1256,7 @@ int GamepadModule::handle_controller_button(const SDL_Event *e) {
         }
         if (!down) return 1;
         float nx = 0.0f, ny = 0.0f;
-        if (button == SDL_CONTROLLER_BUTTON_A) {
+        if (button == SDL_CONTROLLER_BUTTON_A && pause_row_ == 2) {
             pause_button_center(pause_focus_, &nx, &ny);
             queue_tap(0.0f, nx, ny);
             rumble_now(0.15f, 0.15f, 50);
@@ -1475,6 +1596,7 @@ void GamepadModule::tick(float dt_sec) {
 
     tick_pending_taps(dt_sec);
     tick_rumble();
+    tick_mower_learning();
 
     /* A running power-up: the free cursor aims it until its time is up or B is pressed. */
     if (power_active_) {
@@ -1488,7 +1610,8 @@ void GamepadModule::tick(float dt_sec) {
     /* The mouse pointer is hidden while the selector is in use (a level, the seed chooser, a dialog) and
      * shown again for the mouse, the free cursor and power-ups. */
     {
-        const bool hide = controller_mode_ && !overlay_open() && (grid_active() || dialog_active() || pause_menu_active());
+        const bool hide = controller_mode_ && !overlay_open() &&
+                          (grid_active() || dialog_active() || pause_menu_active() || zen_active() || modal_active());
         if (static_cast<int>(hide) != pointer_hidden_) {
             pointer_hidden_ = hide ? 1 : 0;
             pvz2_host_set_pointer_hidden(pointer_hidden_);
@@ -1513,6 +1636,7 @@ void GamepadModule::tick(float dt_sec) {
         if (!pause_was_active_) {
             pause_was_active_ = true;
             pause_focus_ = 2; /* resume */
+            pause_row_ = 2;
             dpad_held_ = DpadDir::None;
             stick_dir_ = DpadDir::None;
         }
@@ -1521,6 +1645,35 @@ void GamepadModule::tick(float dt_sec) {
         return;
     }
     pause_was_active_ = false;
+    if (modal_active()) {
+        tick_stick_steps(dt_sec, &GamepadModule::modal_move);
+        tick_dpad_repeat(dt_sec);
+        tick_right_stick(dt_sec); /* scroll lists (travel log) */
+        return;
+    }
+    if (zen_active()) {
+        /* LT: the vases (top bar), like on the world map. */
+        const bool lt = trigger_to_float(SDL_GameControllerGetAxis(controller_, SDL_CONTROLLER_AXIS_TRIGGERLEFT)) >=
+                        trigger_threshold_;
+        if (lt && !l2_prev_) {
+            queue_tap(0.0f, kZenVaseX / aspect(), kZenTopY);
+            rumble_now(0.10f, 0.15f, 50);
+        }
+        l2_prev_ = lt;
+        /* RT: the bee, wherever it is flying. */
+        const bool rt = trigger_to_float(SDL_GameControllerGetAxis(controller_, SDL_CONTROLLER_AXIS_TRIGGERRIGHT)) >=
+                        trigger_threshold_;
+        if (rt && !zen_rt_prev_ && zen_bee_) {
+            /* Where the bee is now: the last reading moved on by its speed. */
+            const float age = std::min(0.25f, (SDL_GetTicks() - zen_bee_ms_) * 0.001f);
+            queue_tap(0.0f, zen_bee_x_ + zen_bee_vx_ * age, zen_bee_y_ + zen_bee_vy_ * age);
+            rumble_now(0.10f, 0.15f, 50);
+        }
+        zen_rt_prev_ = rt;
+        tick_stick_steps(dt_sec, &GamepadModule::zen_move);
+        tick_dpad_repeat(dt_sec);
+        return;
+    }
     if (grid_active()) {
         tick_grid(dt_sec);
         tick_dpad_repeat(dt_sec);
@@ -1531,6 +1684,10 @@ void GamepadModule::tick(float dt_sec) {
         grid_was_active_ = false;
         pending_taps_.clear();
         aiming_ = false;
+        if (mower_held_) { /* never leave a finger down on a mower */
+            queue_touch(0.0f, PVZ2_TOUCH_UP, mower_hold_x_, mower_hold_y_);
+            mower_held_ = false;
+        }
     }
 
     tick_left_stick(dt_sec);
@@ -1595,6 +1752,7 @@ extern "C" int pvz2_game_level_has_conveyor(void);
 extern "C" int pvz2_game_level_last_stand(void);
 extern "C" int pvz2_game_on_world_map(void);
 extern "C" int pvz2_game_on_main_menu(void);
+extern "C" int pvz2_game_in_zen_garden(void);
 
 /* World map buttons that config.ini has no bind for (fractions of width / height, measured at 1920x1080). */
 static const float kMapAlmanacX = 0.1021f, kMapAlmanacY = 0.048f;
@@ -1638,11 +1796,22 @@ bool GamepadModule::pause_menu_active() const {
 
 void GamepadModule::pause_button_center(int i, float *nx, float *ny) const {
     i = std::max(0, std::min(2, i));
-    *nx = 0.5f + kPauseButtonDx[i] / aspect();
+    *nx = pause_btns_found_ ? pause_btn_cx_[i] : 0.5f + kPauseButtonDx[i] / aspect();
     *ny = pause_layout_ == 1 ? kPauseButtonY452 : kPauseButtonY;
 }
 
 void GamepadModule::pause_move(DpadDir dir) {
+    /* Up / down: the buttons, the effects slider, the music slider. On a slider, left / right move its knob. */
+    if (dir == DpadDir::Up || dir == DpadDir::Down) {
+        const int before_row = pause_row_;
+        pause_row_ = std::max(0, std::min(2, pause_row_ + (dir == DpadDir::Down ? 1 : -1)));
+        if (pause_row_ != before_row) rumble_now(0.0f, 0.10f, 25);
+        return;
+    }
+    if (pause_row_ < 2) {
+        pause_slider_step(pause_row_, dir == DpadDir::Right ? 1 : -1);
+        return;
+    }
     const int before = pause_focus_;
     if (dir == DpadDir::Left) pause_focus_ = std::max(0, pause_focus_ - 1);
     else if (dir == DpadDir::Right) pause_focus_ = std::min(2, pause_focus_ + 1);
@@ -1650,8 +1819,317 @@ void GamepadModule::pause_move(DpadDir dir) {
 }
 
 /* World map: the controller presses its fixed buttons (the cursor still moves with the left stick). */
+/* The game's own windows (travel log, settings, "use upgrade?" ...) share one look: a flat brown panel
+ * (171,112,66) with purple buttons, a red round close X and green sliders. Every 150 ms outside levels the
+ * frame is read; if enough of a grid over the middle is that brown, the buttons, X and sliders are found as
+ * blobs on a coarse grid, and the D-pad walks them (nearest one in the pressed direction), A presses, B the X,
+ * left / right move a slider. */
+bool GamepadModule::modal_active() const {
+    return controller_mode_ && controller_ready() && !overlay_open() && modal_up_ && !modal_targets_.empty();
+}
+
+void GamepadModule::probe_modal(SDL_Window *window) {
+    if (!window || !controller_ready() || !controller_mode_ || overlay_open() || pvz2_game_is_in_level() ||
+        pvz2_game_in_seed_chooser()) {
+        modal_up_ = false;
+        return;
+    }
+    const Uint32 now = SDL_GetTicks();
+    if (now - modal_probe_ms_ < 150) return;
+    modal_probe_ms_ = now;
+    int dw = 0, dh = 0;
+    SDL_GL_GetDrawableSize(window, &dw, &dh);
+    if (dw <= 0 || dh <= 0) return;
+    GLint fbo = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    modal_buf_.resize(static_cast<size_t>(dw) * dh * 4);
+    glReadPixels(0, 0, dw, dh, GL_RGBA, GL_UNSIGNED_BYTE, modal_buf_.data());
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    auto px = [&](int x, int y) { /* y from the top */
+        return modal_buf_.data() + (static_cast<size_t>(dh - 1 - y) * dw + x) * 4;
+    };
+    auto brown = [](const unsigned char *q) {
+        return std::abs(q[0] - 171) < 18 && std::abs(q[1] - 112) < 18 && std::abs(q[2] - 66) < 18;
+    };
+    int panel = 0;
+    for (int gy = 0; gy < 5; ++gy)
+        for (int gx = 0; gx < 9; ++gx)
+            if (brown(px(static_cast<int>((0.25f + 0.0625f * gx) * dw), static_cast<int>((0.20f + 0.1625f * gy) * dh))))
+                ++panel;
+    const bool was = modal_up_;
+    /* Blobs on a coarse grid: purple (buttons), red (the round close X), green (slider fills). */
+    const int step = std::max(4, dh / 180);
+    const int gw = dw / step, gh = dh / step;
+    std::vector<signed char> cls(static_cast<size_t>(gw) * gh, -1);
+    for (int y = 0; y < gh; ++y)
+        for (int x = 0; x < gw; ++x) {
+            const unsigned char *q = px(x * step + step / 2, y * step + step / 2);
+            signed char c = -1;
+            if (q[2] > q[0] + 60 && q[2] > q[1] + 60 && q[2] > 150) c = 0;
+            else if (q[0] > 150 && q[1] < 50 && q[2] < 50) c = 1;
+            else if (q[1] > 140 && q[1] > q[0] + 50 && q[1] > q[2] + 50) c = 2;
+            cls[static_cast<size_t>(y) * gw + x] = c;
+        }
+    struct Blob { int c, x0, y0, x1, y1; }; /* pixels, y from the top */
+    std::vector<Blob> raw;
+    std::vector<int> stack;
+    for (int i = 0; i < gw * gh; ++i) {
+        const signed char c = cls[static_cast<size_t>(i)];
+        if (c < 0) continue;
+        int x0 = gw, y0 = gh, x1 = -1, y1 = -1;
+        stack.assign(1, i);
+        cls[static_cast<size_t>(i)] = -1;
+        while (!stack.empty()) {
+            const int k = stack.back();
+            stack.pop_back();
+            const int x = k % gw, y = k / gw;
+            x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y);
+            const int nb[4] = {k - 1, k + 1, k - gw, k + gw};
+            for (int j = 0; j < 4; ++j) {
+                const int m = nb[j];
+                if (m < 0 || m >= gw * gh || (j < 2 && m / gw != y)) continue;
+                if (cls[static_cast<size_t>(m)] != c) continue;
+                cls[static_cast<size_t>(m)] = -1;
+                stack.push_back(m);
+            }
+        }
+        raw.push_back({c, x0 * step, y0 * step, (x1 + 1) * step, (y1 + 1) * step});
+    }
+    /* A button's text splits it: join same-colour pieces side by side on the same row. */
+    for (bool merged = true; merged;) {
+        merged = false;
+        for (size_t i = 0; i < raw.size() && !merged; ++i)
+            for (size_t j = i + 1; j < raw.size() && !merged; ++j) {
+                Blob &a = raw[i], &b = raw[j];
+                if (a.c != b.c || a.c == 1) continue;
+                const int ov = std::min(a.y1, b.y1) - std::max(a.y0, b.y0);
+                const int hmin = std::min(a.y1 - a.y0, b.y1 - b.y0);
+                const int gap = std::max(a.x0, b.x0) - std::min(a.x1, b.x1);
+                if (ov > hmin / 2 && gap < static_cast<int>(0.04f * dh)) {
+                    a = {a.c, std::min(a.x0, b.x0), std::min(a.y0, b.y0), std::max(a.x1, b.x1), std::max(a.y1, b.y1)};
+                    raw.erase(raw.begin() + static_cast<long>(j));
+                    merged = true;
+                }
+            }
+    }
+    auto framed = [&](const Blob &b, float radius) {
+        /* The real close X sits on the window's brown frame: brownish all round it. */
+        const float cx = 0.5f * (b.x0 + b.x1), cy = 0.5f * (b.y0 + b.y1), r = radius * dh;
+        int n = 0;
+        for (int k = 0; k < 12; ++k) {
+            const int x = static_cast<int>(cx + r * std::cos(k * 0.5236f)), y = static_cast<int>(cy + r * std::sin(k * 0.5236f));
+            if (x < 0 || y < 0 || x >= dw || y >= dh) continue;
+            const unsigned char *q = px(x, y);
+            if (q[0] > q[1] + 40 && q[1] > q[2] + 20 && q[0] > 120 && q[0] < 210) ++n;
+        }
+        return n >= 4;
+    };
+    std::vector<ModalTarget> found;
+    bool has_x = false;
+    for (const Blob &b : raw) {
+        const float bw = static_cast<float>(b.x1 - b.x0) / dh, bh = static_cast<float>(b.y1 - b.y0) / dh;
+        ModalTarget t{b.c, static_cast<float>(b.x0) / dw, static_cast<float>(b.y0) / dh, static_cast<float>(b.x1) / dw,
+                      static_cast<float>(b.y1) / dh, 0.0f};
+        if (b.c == 0) {
+            if (bw < 0.08f || bh < 0.035f || bh > 0.20f) continue; /* buttons only, not purple art */
+        } else if (b.c == 1) {
+            if (bw < 0.03f || bw > 0.12f || bh < 0.03f || bh > 0.12f || bw / bh < 0.6f || bw / bh > 1.6f) continue;
+            if (0.5f * (b.y0 + b.y1) > 0.40f * dh) continue; /* the windows' X is up top */
+            if (!framed(b, 0.060f) && !framed(b, 0.075f)) continue;
+            has_x = true;
+        } else {
+            if (bw < 0.05f || bh > 0.06f || bw / bh < 1.8f) continue;
+            /* A slider's green fill ends at its grey knob. */
+            const int kx = std::min(dw - 1, b.x1 + static_cast<int>(0.025f * dh));
+            bool knob = false;
+            for (int dy : {-5, 0, 5}) {
+                const unsigned char *q = px(kx, std::max(0, std::min(dh - 1, (b.y0 + b.y1) / 2 + dy)));
+                const int mx = std::max(q[0], std::max(q[1], q[2])), mn = std::min(q[0], std::min(q[1], q[2]));
+                if (mx - mn <= 30 && mx >= 40) knob = true;
+            }
+            if (!knob) continue;
+            t.knob = static_cast<float>(kx) / dw;
+        }
+        found.push_back(t);
+    }
+    /* A window is up when its close X is there, or when the flat brown panel fills the middle. */
+    modal_up_ = has_x || (panel >= 5 && !found.empty());
+    if (!modal_up_) {
+        modal_targets_.clear();
+        return;
+    }
+    modal_targets_ = found;
+    if (modal_targets_.empty()) return;
+    /* Keep the focus on whatever is nearest to where it was (a fresh window starts on its first button). */
+    if (!was) {
+        int best = 0;
+        for (size_t i = 0; i < modal_targets_.size(); ++i)
+            if (modal_targets_[i].kind == 0) { best = static_cast<int>(i); break; }
+        modal_focus_ = best;
+    } else {
+        float bd = 1e9f;
+        for (size_t i = 0; i < modal_targets_.size(); ++i) {
+            const ModalTarget &t = modal_targets_[i];
+            const float dx = 0.5f * (t.x0 + t.x1) - modal_focus_x_, dy = 0.5f * (t.y0 + t.y1) - modal_focus_y_;
+            if (dx * dx + dy * dy < bd) { bd = dx * dx + dy * dy; modal_focus_ = static_cast<int>(i); }
+        }
+    }
+    const ModalTarget &f = modal_targets_[static_cast<size_t>(modal_focus_)];
+    modal_focus_x_ = 0.5f * (f.x0 + f.x1);
+    modal_focus_y_ = 0.5f * (f.y0 + f.y1);
+}
+
+void GamepadModule::modal_move(DpadDir dir) {
+    if (modal_targets_.empty()) return;
+    const ModalTarget &f = modal_targets_[static_cast<size_t>(modal_focus_)];
+    if (f.kind == 2 && (dir == DpadDir::Left || dir == DpadDir::Right)) {
+        /* A slider: drag its knob a tenth of the track. */
+        if (!pending_taps_.empty()) return;
+        const float y = 0.5f * (f.y0 + f.y1), step = 0.040f / aspect();
+        const float to = f.knob + (dir == DpadDir::Right ? step : -step);
+        queue_touch(0.0f, PVZ2_TOUCH_DOWN, f.knob, y);
+        for (int i = 1; i <= 6; ++i) queue_touch(0.02f * i, PVZ2_TOUCH_MOVE, f.knob + (to - f.knob) * i / 6, y);
+        queue_touch(0.16f, PVZ2_TOUCH_UP, to, y);
+        modal_targets_[static_cast<size_t>(modal_focus_)].knob = to;
+        rumble_now(0.0f, 0.08f, 20);
+        return;
+    }
+    const float asp = aspect();
+    const float cx = 0.5f * (f.x0 + f.x1) * asp, cy = 0.5f * (f.y0 + f.y1);
+    int best = -1;
+    float bs = 1e9f;
+    for (size_t i = 0; i < modal_targets_.size(); ++i) {
+        if (static_cast<int>(i) == modal_focus_) continue;
+        const ModalTarget &t = modal_targets_[i];
+        const float dx = 0.5f * (t.x0 + t.x1) * asp - cx, dy = 0.5f * (t.y0 + t.y1) - cy;
+        float along = 0.0f, across = 0.0f;
+        switch (dir) {
+            case DpadDir::Up: along = -dy; across = dx; break;
+            case DpadDir::Down: along = dy; across = dx; break;
+            case DpadDir::Left: along = -dx; across = dy; break;
+            case DpadDir::Right: along = dx; across = dy; break;
+            default: return;
+        }
+        if (along <= 0.01f) continue;
+        const float score = along + 2.0f * std::fabs(across);
+        if (score < bs) { bs = score; best = static_cast<int>(i); }
+    }
+    if (best < 0) return;
+    modal_focus_ = best;
+    const ModalTarget &n = modal_targets_[static_cast<size_t>(best)];
+    modal_focus_x_ = 0.5f * (n.x0 + n.x1);
+    modal_focus_y_ = 0.5f * (n.y0 + n.y1);
+    rumble_now(0.0f, 0.08f, 20);
+}
+
+int GamepadModule::handle_modal_button(SDL_GameControllerButton button, bool down) {
+    const DpadDir d = dpad_from_button(static_cast<Uint8>(button));
+    if (d != DpadDir::None) {
+        if (down) on_dpad_press(d);
+        else on_dpad_release(d);
+        return 1;
+    }
+    if (button == SDL_CONTROLLER_BUTTON_A) {
+        if (down) {
+            const ModalTarget &f = modal_targets_[static_cast<size_t>(modal_focus_)];
+            if (f.kind != 2) {
+                queue_tap(0.0f, 0.5f * (f.x0 + f.x1), 0.5f * (f.y0 + f.y1));
+                rumble_now(0.10f, 0.15f, 50);
+            }
+        }
+        return 1;
+    }
+    if (button == SDL_CONTROLLER_BUTTON_B) {
+        if (down) {
+            /* The close X: the topmost one if there are several. */
+            const ModalTarget *x = nullptr;
+            for (const ModalTarget &t : modal_targets_)
+                if (t.kind == 1 && (!x || t.y0 < x->y0)) x = &t;
+            if (x) {
+                queue_tap(0.0f, 0.5f * (x->x0 + x->x1), 0.5f * (x->y0 + x->y1));
+                rumble_now(0.10f, 0.15f, 50);
+            }
+        }
+        return 1;
+    }
+    return 0; /* the rest keep their usual jobs */
+}
+
+/* Zen Garden: a box walks the 4 x 3 pots (D-pad / left stick), A taps the pot under it (water, fertilise,
+ * collect...), X picks the shovel (then A digs the pot up), B goes back, LB the almanac, LT the vases, Y the
+ * shop. The gem "speed up" buttons are left to the cursor so no gems are spent by accident. */
+bool GamepadModule::zen_active() const {
+    return controller_mode_ && controller_ready() && !overlay_open() && pvz2_game_in_zen_garden() && zen_loaded_ &&
+           !modal_up_;
+}
+
+void GamepadModule::zen_move(DpadDir dir) {
+    const int r = zen_row_, c = zen_col_;
+    if (dir == DpadDir::Up) zen_row_ = std::max(0, zen_row_ - 1);
+    else if (dir == DpadDir::Down) zen_row_ = std::min(2, zen_row_ + 1);
+    else if (dir == DpadDir::Left) zen_col_ = std::max(0, zen_col_ - 1);
+    else if (dir == DpadDir::Right) zen_col_ = std::min(3, zen_col_ + 1);
+    if (r != zen_row_ || c != zen_col_) rumble_now(0.0f, 0.08f, 20);
+}
+
+int GamepadModule::handle_zen_button(SDL_GameControllerButton button, bool down) {
+    const float asp = aspect();
+    const DpadDir d = dpad_from_button(static_cast<Uint8>(button));
+    if (d != DpadDir::None) {
+        if (down) on_dpad_press(d);
+        else on_dpad_release(d);
+        return 1;
+    }
+    float nx = -1.0f, ny = -1.0f;
+    switch (button) {
+        case SDL_CONTROLLER_BUTTON_A:
+            /* The pot, or its boost card when it shows one. */
+            nx = 0.5f + (kZenPotDx[zen_col_] + (zen_card_[zen_row_][zen_col_] ? 0.060f : 0.0f)) / asp;
+            ny = kZenPotY[zen_row_] + (zen_card_[zen_row_][zen_col_] ? 0.075f : 0.0f);
+            break;
+        case SDL_CONTROLLER_BUTTON_B: nx = kZenBackX / asp; ny = kZenTopY; break;
+        case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: nx = kZenAlmanacX / asp; ny = kZenTopY; break;
+        case SDL_CONTROLLER_BUTTON_Y: nx = right_edge_nx(kZenShopFromRight); ny = kZenShopY; break;
+        case SDL_CONTROLLER_BUTTON_X: nx = right_edge_nx(kZenShovelFromRight); ny = kZenShovelY; break;
+        case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:
+            /* RB: the selected pot's gem "speed up" button, only while it shows one. */
+            if (!zen_gem_[zen_row_][zen_col_]) return 1;
+            nx = 0.5f + (kZenPotDx[zen_col_] + kZenGemDx) / asp;
+            ny = kZenPotY[zen_row_] + kZenGemDy;
+            break;
+        default: return 0;
+    }
+    if (down) {
+        queue_tap(0.0f, nx, ny);
+        rumble_now(0.10f, 0.15f, 50);
+    }
+    return 1;
+}
+
+/* Moves a slider's knob a tenth of the way with a short drag from where it is (read from the screen). */
+void GamepadModule::pause_slider_step(int slider, int dir) {
+    if (!pending_taps_.empty()) return; /* the last drag is still being played */
+    const float asp = aspect();
+    const float left = 0.5f + (kSliderLeft + 0.010f) / asp, right = 0.5f + kSliderRight / asp;
+    float from = pause_knob_x_[slider];
+    if (from < 0.0f) from = left;
+    const float to = std::max(left, std::min(right, from + dir * kSliderStep / asp));
+    if (std::fabs(to - from) < 0.001f) return;
+    const float y = (pause_layout_ == 1 ? kSliderY452 : kSliderY661)[slider];
+    const int kSteps = 6;
+    queue_touch(0.0f, PVZ2_TOUCH_DOWN, from, y);
+    for (int i = 1; i <= kSteps; ++i)
+        queue_touch(0.02f * i, PVZ2_TOUCH_MOVE, from + (to - from) * i / kSteps, y);
+    queue_touch(0.02f * (kSteps + 2), PVZ2_TOUCH_UP, to, y);
+    pause_knob_x_[slider] = to; /* until the next read of the screen */
+    rumble_now(0.0f, 0.08f, 20);
+}
+
 bool GamepadModule::map_active() const {
-    return controller_mode_ && controller_ready() && !overlay_open() && pvz2_game_on_world_map() && map_loaded_;
+    return controller_mode_ && controller_ready() && !overlay_open() && pvz2_game_on_world_map() && map_loaded_ &&
+           !modal_up_;
 }
 
 int GamepadModule::game_mode() const {
@@ -1684,6 +2162,92 @@ void GamepadModule::probe_screen(SDL_Window *window) {
     const bool level = pvz2_game_is_in_level() != 0;
     const bool map = pvz2_game_on_world_map() != 0;
     const bool paused = pvz2_game_is_paused() != 0;
+    if (pvz2_game_in_zen_garden()) {
+        /* Zen Garden: which pots show a gem button (purple), and where the bee is (the only bright yellow
+         * with no blue in it between 0.08 and 0.28 of the height, across the middle of the screen). */
+        const Uint32 now_z = SDL_GetTicks();
+        if (now_z - probe_ms_ < 120) return;
+        probe_ms_ = now_z;
+        int zw = 0, zh = 0;
+        SDL_GL_GetDrawableSize(window, &zw, &zh);
+        if (zw <= 0 || zh <= 0) return;
+        GLint zfbo = 0;
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &zfbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        {
+            unsigned char px[4] = {};
+            glReadPixels(static_cast<int>(0.055f * zh), zh - 1 - static_cast<int>(0.055f * zh), 1, 1, GL_RGBA,
+                         GL_UNSIGNED_BYTE, px);
+            zen_loaded_ = px[1] > 120 && px[1] > px[0] + 40 && px[1] > px[2] + 60;
+        }
+        /* The gem button is a purple gradient (dark at the bottom) with white digits on it: three points along
+         * its top band, right of the gem picture, where it is purple whatever number it shows. */
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 4; ++c) {
+                int hits = 0;
+                for (float ox : {0.040f, 0.068f, 0.105f}) {
+                    unsigned char px[4] = {};
+                    const int x = static_cast<int>(0.5f * zw + (kZenPotDx[c] + ox) * zh);
+                    const int y = static_cast<int>((kZenPotY[r] + 0.063f) * zh);
+                    glReadPixels(std::max(0, std::min(zw - 1, x)), zh - 1 - std::max(0, std::min(zh - 1, y)), 1, 1,
+                                 GL_RGBA, GL_UNSIGNED_BYTE, px);
+                    if (px[2] > px[0] + 40 && px[2] > px[1] + 60) ++hits;
+                }
+                zen_gem_[r][c] = hits >= 2;
+                /* A boost card (yellow-orange) at the pot's bottom right. */
+                unsigned char cp[4] = {};
+                const int cx = static_cast<int>(0.5f * zw + (kZenPotDx[c] + 0.095f) * zh);
+                const int cy = static_cast<int>((kZenPotY[r] + 0.085f) * zh);
+                glReadPixels(std::max(0, std::min(zw - 1, cx)), zh - 1 - std::max(0, std::min(zh - 1, cy)), 1, 1, GL_RGBA,
+                             GL_UNSIGNED_BYTE, cp);
+                zen_card_[r][c] = cp[0] > 200 && cp[1] > 130 && cp[2] < 60;
+            }
+        }
+        {
+            /* Below the counters and the shop's sunflower (which are yellow too), out to the right edge. */
+            const int bx0 = static_cast<int>(0.12f * zw), bx1 = static_cast<int>(0.97f * zw);
+            const int by0 = static_cast<int>(0.12f * zh), by1 = static_cast<int>(0.30f * zh);
+            const int bw = bx1 - bx0, bh = by1 - by0;
+            probe_buf_.resize(static_cast<size_t>(bw) * bh * 4);
+            glReadPixels(bx0, zh - by1, bw, bh, GL_RGBA, GL_UNSIGNED_BYTE, probe_buf_.data());
+            long sx = 0, sy = 0, n = 0;
+            for (int y = 0; y < bh; y += 2) {
+                for (int x = 0; x < bw; x += 2) {
+                    const unsigned char *q = probe_buf_.data() + (static_cast<size_t>(y) * bw + x) * 4;
+                    if (q[0] > 215 && q[1] > 185 && q[2] < 70) {
+                        sx += x;
+                        sy += y;
+                        ++n;
+                    }
+                }
+            }
+            const float k = static_cast<float>(zh) / 1080.0f;
+            const bool was = zen_bee_;
+            zen_bee_ = n >= static_cast<long>(40 * k * k);
+            if (zen_bee_) {
+                const float x = (bx0 + static_cast<float>(sx) / n) / zw;
+                /* rows were read bottom-up: row y of the buffer is screen row by1 - 1 - y */
+                const float y = (by1 - 1 - static_cast<float>(sy) / n) / zh;
+                if (was && zen_bee_ms_ != 0 && now_z > zen_bee_ms_ && now_z - zen_bee_ms_ < 400) {
+                    const float dt = (now_z - zen_bee_ms_) * 0.001f;
+                    zen_bee_vx_ = 0.5f * zen_bee_vx_ + 0.5f * (x - zen_bee_x_) / dt;
+                    zen_bee_vy_ = 0.5f * zen_bee_vy_ + 0.5f * (y - zen_bee_y_) / dt;
+                } else {
+                    zen_bee_vx_ = zen_bee_vy_ = 0.0f;
+                    zen_bee_dx_ = x;
+                    zen_bee_dy_ = y;
+                }
+                zen_bee_x_ = x;
+                zen_bee_y_ = y;
+                zen_bee_ms_ = now_z;
+            }
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, zfbo);
+        return;
+    }
+    zen_loaded_ = false; /* read again on the next visit, after its loading screen */
+    zen_bee_ = false;
     if (!chooser && !level && !map && !paused) {
         chooser_panel_ = false;
         dialog_up_ = false;
@@ -1813,6 +2377,59 @@ void GamepadModule::probe_screen(SDL_Window *window) {
                      plain);
         pause_up_ = up;
         if (up) pause_layout_ = up452 ? 1 : 0;
+        pause_btns_found_ = false;
+        if (up) {
+            /* The buttons: a row just above their text, where each is one stretch that is neither the brown
+             * panel nor the dark gaps between them. */
+            const float by = (pause_layout_ == 1 ? kPauseButtonY452 : kPauseButtonY) - 0.028f;
+            const int x0 = std::max(0, static_cast<int>(0.5f * dw - 0.56f * dh));
+            const int x1 = std::min(dw - 1, static_cast<int>(0.5f * dw + 0.56f * dh));
+            const int n = x1 - x0 + 1;
+            std::vector<unsigned char> row(static_cast<size_t>(n) * 4);
+            glReadPixels(x0, dh - 1 - static_cast<int>(by * dh), n, 1, GL_RGBA, GL_UNSIGNED_BYTE, row.data());
+            auto is_btn = [&](int i) {
+                const unsigned char *q = row.data() + static_cast<size_t>(i) * 4;
+                const bool brown = std::abs(q[0] - 171) < 16 && std::abs(q[1] - 112) < 16 && std::abs(q[2] - 66) < 16;
+                return !brown && std::max(q[0], std::max(q[1], q[2])) >= 70;
+            };
+            float cx[8], w[8];
+            int found = 0, start = -1;
+            for (int i = 0; i <= n; ++i) {
+                const bool b = i < n && is_btn(i);
+                if (b && start < 0) start = i;
+                if (!b && start >= 0) {
+                    if (i - start >= static_cast<int>(0.15f * dh) && found < 8) {
+                        cx[found] = (x0 + 0.5f * (start + i - 1)) / dw;
+                        w[found] = static_cast<float>(i - start) / dh;
+                        ++found;
+                    }
+                    start = -1;
+                }
+            }
+            if (found == 3) {
+                for (int k = 0; k < 3; ++k) {
+                    pause_btn_cx_[k] = cx[k];
+                    pause_btn_w_[k] = w[k];
+                }
+                pause_btns_found_ = true;
+            }
+            /* The sliders' knobs: just past where the green fill ends. */
+            for (int k = 0; k < 2; ++k) {
+                const float sy = (pause_layout_ == 1 ? kSliderY452 : kSliderY661)[k];
+                const int sx0 = std::max(0, static_cast<int>(0.5f * dw + kSliderLeft * dh));
+                const int sx1 = std::min(dw - 1, static_cast<int>(0.5f * dw + (kSliderRight + 0.01f) * dh));
+                const int sn = sx1 - sx0 + 1;
+                std::vector<unsigned char> srow(static_cast<size_t>(sn) * 4);
+                glReadPixels(sx0, dh - 1 - static_cast<int>(sy * dh), sn, 1, GL_RGBA, GL_UNSIGNED_BYTE, srow.data());
+                int last = -1;
+                for (int i = 0; i < sn; ++i) {
+                    const unsigned char *q = srow.data() + static_cast<size_t>(i) * 4;
+                    if (q[1] > 140 && q[1] > q[0] + 50 && q[1] > q[2] + 50) last = i;
+                }
+                pause_knob_x_[k] = last < 0 ? 0.5f + (kSliderLeft + 0.010f) / (static_cast<float>(dw) / dh)
+                                            : (sx0 + last + kKnobPastFill * dh) / dw;
+            }
+        }
     }
 
     if (chooser) {
@@ -1962,7 +2579,7 @@ void GamepadModule::queue_swipe(float from_nx, float to_nx, float ny) {
 
 /* The main menu with the controller in use: the right stick turns the news carousel. */
 bool GamepadModule::menu_active() const {
-    return controller_mode_ && controller_ready() && !overlay_open() && pvz2_game_on_main_menu();
+    return controller_mode_ && controller_ready() && !overlay_open() && pvz2_game_on_main_menu() && !modal_up_;
 }
 
 void GamepadModule::tick_pending_taps(float dt_sec) {
@@ -2002,7 +2619,11 @@ void GamepadModule::grid_move(DpadDir dir) {
         case DpadDir::Right: ++c; break;
         default: return;
     }
-    if (r < 1 || r > grid_rows_ || c < 1 || c > grid_cols_) return;
+    /* Column 0 is the lawn mowers' (left of the first tile), only for players who own the store's mower
+     * upgrade ([gamepad] manual_mowers = 1): holding A there launches the row's mower. Not while a plant or a
+     * power-up is being aimed. */
+    const int min_col = (aiming_ || power_active_ || !mower_column_allowed()) ? 1 : 0;
+    if (r < 1 || r > grid_rows_ || c < min_col || c > grid_cols_) return;
     grid_row_ = r;
     grid_col_ = c;
     sweep_timer_ = 0.0f;
@@ -2068,6 +2689,8 @@ void GamepadModule::chooser_move(DpadDir dir) {
 
 void GamepadModule::nav_step(DpadDir dir) {
     if (pause_menu_active()) pause_move(dir);
+    else if (modal_active()) modal_move(dir);
+    else if (zen_active()) zen_move(dir);
     else if (chooser_active()) chooser_move(dir);
     else if (level_active()) grid_move(dir);
     else dpad_jump(dir);
@@ -2125,6 +2748,22 @@ int GamepadModule::handle_grid_button(SDL_GameControllerButton button, bool down
             }
             return 1;
         case SDL_CONTROLLER_BUTTON_A:
+            /* The mower column: a mower launches when it is pressed and held (with the mower upgrade), so A puts
+             * a finger on it and letting go of A lifts it. */
+            if (!down && mower_held_) {
+                queue_touch(0.0f, PVZ2_TOUCH_UP, mower_hold_x_, mower_hold_y_);
+                mower_held_ = false;
+                return 1;
+            }
+            if (down && grid_col_ == 0 && power_sel_ == 0 && !power_active_ && !aiming_) {
+                queue_touch(0.0f, PVZ2_TOUCH_DOWN, cx, cy);
+                mower_held_ = true;
+                mower_hold_x_ = cx;
+                mower_hold_y_ = cy;
+                mower_hold_ms_ = SDL_GetTicks();
+                rumble_now(0.30f, 0.20f, 120);
+                return 1;
+            }
             if (down) {
                 if (power_sel_ > 0) {
                     activate_power(power_sel_);
@@ -2205,7 +2844,7 @@ void GamepadModule::lawn_action(const std::string &action) {
     float cx = 0.0f, cy = 0.0f;
     grid_cell_norm(&cx, &cy);
     if (action == "shovel" || action == "plant_food") {
-        if (aiming_) return;
+        if (aiming_ || grid_col_ == 0) return; /* nothing to dig up or feed in the mower column */
         queue_tap_bind(0.0f, action.c_str());
         queue_tap(kTapGapSec, cx, cy);
         if (action == "shovel") rumble_now(0.30f, 0.15f, 90);
@@ -2393,7 +3032,7 @@ void GamepadModule::tick_bank_right_stick(float dt_sec) {
 void GamepadModule::tick_aim_trigger(float dt_sec) {
     const bool rt = trigger_to_float(SDL_GameControllerGetAxis(controller_, SDL_CONTROLLER_AXIS_TRIGGERRIGHT)) >=
                     trigger_threshold_;
-    if (rt && !rt_prev_) {
+    if (rt && !rt_prev_ && !(grid_col_ == 0 && !aiming_)) { /* no plant to aim with in the mower column */
         float cx = 0.0f, cy = 0.0f;
         grid_cell_norm(&cx, &cy);
         queue_tap(0.0f, cx, cy);
@@ -2583,6 +3222,7 @@ void GamepadModule::tick_rumble() {
         rumble_ms_ = 0;
     }
     if (ms == 0 || !controller_ready()) return;
+    if (!pvz2_config()->gamepad_rumble) return; /* [gamepad] rumble = 0: never vibrate */
     const Uint32 now = SDL_GetTicks();
     const float strength = std::max(low, high);
     /* A weaker buzz does not cut a stronger one short. */
@@ -2851,6 +3491,7 @@ void GamepadModule::draw_arrow(int icon, float tip_x, float tip_y, float sz, boo
 }
 
 void GamepadModule::draw(SDL_Window *window) {
+    probe_modal(window);
     probe_screen(window);
     probe_conveyor(window);
     const bool pause = pause_menu_active();
@@ -2859,7 +3500,9 @@ void GamepadModule::draw(SDL_Window *window) {
     const bool power_cursor =
         !pause && power_active_ && controller_mode_ && !overlay_open() && pvz2_game_is_in_level();
     const bool menu = !pause && !dialog && !map && !power_cursor && !grid_ready() && menu_active();
-    if (!window || (!grid_ready() && !dialog && !map && !power_cursor && !pause && !menu)) return;
+    const bool zen = !pause && !dialog && !map && !menu && zen_active();
+    const bool modal = !pause && !dialog && modal_active();
+    if (!window || (!grid_ready() && !dialog && !map && !power_cursor && !pause && !menu && !zen && !modal)) return;
     int dw = 0, dh = 0;
     SDL_GL_GetDrawableSize(window, &dw, &dh);
     if (dw <= 0 || dh <= 0) return;
@@ -2896,7 +3539,60 @@ void GamepadModule::draw(SDL_Window *window) {
     const float icon_h = H * 0.045f;
     const float asp = W / H;
 
-    if (menu) {
+    if (modal) {
+        /* A game window: the box on the focused button / slider, A on it, B on the close X. */
+        if (ensure_icon_texture() && !modal_targets_.empty()) {
+            using namespace pvz2native::gamepad_icons;
+            glEnable(GL_TEXTURE_2D);
+            glBindTexture(GL_TEXTURE_2D, icon_tex_);
+            glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+            const ModalTarget &f = modal_targets_[static_cast<size_t>(modal_focus_)];
+            const float pad = 0.010f * H;
+            draw_corner_box(f.x0 * W - pad, f.y0 * H - pad, (f.x1 - f.x0) * W + 2 * pad, (f.y1 - f.y0) * H + 2 * pad, 0,
+                            pulse, H);
+            if (f.kind == 2) draw_icon(DPAD_H, f.x1 * W + 0.060f * H, 0.5f * (f.y0 + f.y1) * H, icon_h * 0.9f);
+            else draw_icon(A, f.x1 * W + pad, f.y0 * H - pad, icon_h * 0.8f);
+            for (const ModalTarget &t : modal_targets_)
+                if (t.kind == 1 && &t != &f) draw_icon(B, t.x1 * W, t.y1 * H, icon_h * 0.75f);
+            glDisable(GL_TEXTURE_2D);
+        }
+    } else if (zen) {
+        /* Zen Garden: the box on the pot and the prompts on the greenhouse's buttons. */
+        const float px = 0.5f * W + kZenPotDx[zen_col_] * H, py = kZenPotY[zen_row_] * H, ps = kZenPotSize * H;
+        const float bh = kZenBoxH * H, by = py + kZenBoxDy * H - bh * 0.5f;
+        if (ensure_icon_texture()) {
+            using namespace pvz2native::gamepad_icons;
+            glEnable(GL_TEXTURE_2D);
+            glBindTexture(GL_TEXTURE_2D, icon_tex_);
+            glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+            draw_corner_box(px - ps * 0.5f, by, ps, bh, 0, pulse, H);
+            draw_icon(A, px + ps * 0.5f, by, icon_h * 0.8f);
+            const float c = 0.040f * H;
+            draw_icon(B, kZenBackX * H + c, kZenTopY * H + c, icon_h * 0.85f);
+            draw_icon(LB, kZenAlmanacX * H + c, kZenTopY * H + c, icon_h * 0.85f);
+            draw_icon(LT, kZenVaseX * H + c, kZenTopY * H + c, icon_h * 0.85f);
+            draw_icon(Y, W - kZenShopFromRight * H - c * 1.2f, kZenShopY * H + c * 1.2f, icon_h * 0.85f);
+            draw_icon(X, W - kZenShovelFromRight * H - c, kZenShovelY * H - c, icon_h * 0.85f);
+            /* RB on the top-right corner of the gem button, off the next pot's timer. */
+            if (zen_gem_[zen_row_][zen_col_])
+                draw_icon(RB, px + (kZenGemDx + 0.050f) * H, py + (kZenGemDy - 0.030f) * H, icon_h * 0.75f);
+            if (zen_bee_) {
+                /* The bee's prompt glides after it: the last reading moved on by the bee's speed, eased. */
+                const Uint32 now_d = SDL_GetTicks();
+                const float dt = zen_bee_draw_ms_ ? std::min(0.1f, (now_d - zen_bee_draw_ms_) * 0.001f) : 0.0f;
+                zen_bee_draw_ms_ = now_d;
+                const float age = std::min(0.25f, (now_d - zen_bee_ms_) * 0.001f);
+                const float tx = zen_bee_x_ + zen_bee_vx_ * age, ty = zen_bee_y_ + zen_bee_vy_ * age;
+                if (zen_bee_dx_ < 0.0f) { zen_bee_dx_ = tx; zen_bee_dy_ = ty; }
+                const float k = std::min(1.0f, dt / 0.06f);
+                zen_bee_dx_ += (tx - zen_bee_dx_) * k;
+                zen_bee_dy_ += (ty - zen_bee_dy_) * k;
+                const float ix = std::min(W - 0.030f * H, zen_bee_dx_ * W + 0.055f * H);
+                draw_icon(RT, ix, zen_bee_dy_ * H + 0.045f * H, icon_h * 0.85f);
+            }
+            glDisable(GL_TEXTURE_2D);
+        }
+    } else if (menu) {
         /* Main menu: the right stick prompt under the carousel's bottom-right corner. */
         if (ensure_icon_texture()) {
             using namespace pvz2native::gamepad_icons;
@@ -2910,18 +3606,28 @@ void GamepadModule::draw(SDL_Window *window) {
         /* Pause menu: PvZ2 gold corners on the framed button with A beside it, B on "resume". */
         float nx = 0.0f, ny = 0.0f;
         pause_button_center(pause_focus_, &nx, &ny);
-        const float bw = kPauseButtonW[pause_focus_] * H, bh = kPauseButtonH * H;
+        auto btn_w = [&](int i) { return (pause_btns_found_ ? pause_btn_w_[i] : kPauseButtonW[i]) * H; };
+        const float bw = btn_w(pause_focus_), bh = kPauseButtonH * H;
         if (ensure_icon_texture()) {
             using namespace pvz2native::gamepad_icons;
             glEnable(GL_TEXTURE_2D);
             glBindTexture(GL_TEXTURE_2D, icon_tex_);
             glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
-            draw_corner_box(nx * W - bw * 0.5f - t, ny * H - bh * 0.5f - t, bw + 2 * t, bh + 2 * t, 0, pulse, H);
-            draw_icon(A, nx * W + bw * 0.5f, ny * H - bh * 0.5f, icon_h * 0.8f);
-            if (pause_focus_ != 2) {
+            if (pause_row_ < 2) {
+                /* A slider: the frame round its track, the D-pad left / right prompt at its end. */
+                const float sy = (pause_layout_ == 1 ? kSliderY452 : kSliderY661)[pause_row_] * H;
+                const float sx0 = 0.5f * W + (kSliderLeft - 0.012f) * H, sx1 = 0.5f * W + (kSliderRight + 0.020f) * H;
+                const float sh = 0.062f * H;
+                draw_corner_box(sx0, sy - sh * 0.5f, sx1 - sx0, sh, 0, pulse, H);
+                draw_icon(DPAD_H, sx1 + 0.040f * H, sy, icon_h * 0.9f);
+            } else {
+                draw_corner_box(nx * W - bw * 0.5f - t, ny * H - bh * 0.5f - t, bw + 2 * t, bh + 2 * t, 0, pulse, H);
+                draw_icon(A, nx * W + bw * 0.5f, ny * H - bh * 0.5f, icon_h * 0.8f);
+            }
+            if (pause_focus_ != 2 || pause_row_ < 2) {
                 float rx = 0.0f, ry = 0.0f;
                 pause_button_center(2, &rx, &ry);
-                draw_icon(B, rx * W + kPauseButtonW[2] * H * 0.5f, ry * H - bh * 0.5f, icon_h * 0.8f);
+                draw_icon(B, rx * W + btn_w(2) * 0.5f, ry * H - bh * 0.5f, icon_h * 0.8f);
             }
             glDisable(GL_TEXTURE_2D);
         }
@@ -3023,7 +3729,14 @@ void GamepadModule::draw(SDL_Window *window) {
             glBindTexture(GL_TEXTURE_2D, icon_tex_);
             glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
 
-            draw_corner_box(bx, by, bw, bh, box_style, pulse, H);
+            if (grid_col_ == 0) {
+                /* The mower column: an arrow just right of the mower, pointing at it, instead of the box. */
+                const float ah = icon_h * 1.1f;
+                draw_icon(ARROW_LEFT, cx * W + tw * 0.62f * W, cy * H, ah);
+                draw_icon(A, cx * W + tw * 0.62f * W + ah * 0.55f, cy * H - ah * 0.55f, icon_h * 0.7f);
+            } else {
+                draw_corner_box(bx, by, bw, bh, box_style, pulse, H);
+            }
 
             /* The power-up Back has picked: a 3D gold arrow centred above its button, pointing down at it. */
             float power_arrow_x = -1.0f, power_arrow_y = 0.0f;
@@ -3178,6 +3891,8 @@ void pvz2_gamepad_tick(float dt_sec) { g_gamepad.tick(dt_sec); }
 void pvz2_gamepad_draw(SDL_Window *window) { g_gamepad.draw(window); }
 
 void pvz2_gamepad_rumble(float low, float high, unsigned ms) { g_gamepad.request_rumble(low, high, ms); }
+
+void pvz2_gamepad_note_mower_sound(void) { g_mower_sound_ms.store(SDL_GetTicks() | 1u); }
 
 void pvz2_gamepad_draw_focus_box(float x, float y, float w, float h, float ref_h) {
     g_gamepad.draw_focus_overlay(x, y, w, h, ref_h);

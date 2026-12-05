@@ -329,6 +329,23 @@ const Setting kSettings[] = {
     {"gamepad", "stick_deadzone", nullptr, Kind::kFloat,
      offsetof(pvz2_config_t, gamepad_stick_deadzone), 0,
      "Analog stick deadzone (0..1). Default ~25%.", "0.25", nullptr},
+    {"gamepad", "manual_mowers", nullptr, Kind::kBool, offsetof(pvz2_config_t, gamepad_manual_mowers), 0,
+     "Controller: the selector can go left onto the lawn mowers, and holding A launches\n"
+     "the row's mower (the store's mower upgrade). 0 = automatic (default): the port\n"
+     "learns whether you own the upgrade the first time you hold a mower. 1 = always.",
+     nullptr, "0"},
+    {"gamepad", "rumble", nullptr, Kind::kBool, offsetof(pvz2_config_t, gamepad_rumble), 0,
+     "Controller vibration. 1 = on (default), 0 = off.", nullptr, "1"},
+    {"gamepad", "rumble_game_sounds", nullptr, Kind::kBool, offsetof(pvz2_config_t, gamepad_rumble_game_sounds), 0,
+     "Vibrate for the game's own events too (plant attacks and explosions, plant food,\n"
+     "world hazards, waves). 1 = on (default), 0 = only the controller's own actions.",
+     nullptr, "1"},
+    {"gamepad", "rumble_off", nullptr, Kind::kString, offsetof(pvz2_config_t, gamepad_rumble_off),
+     sizeof(g_config.gamepad_rumble_off),
+     "Plants or sounds that never vibrate, separated by commas: any part of the game's\n"
+     "sound name, e.g. LavaGuava, CherryBomb, Spikerock, Peashooter, Lawnmower, Siren.\n"
+     "Empty (default) = everything vibrates.",
+     "", nullptr},
     {"gamepad", "trigger_threshold", nullptr, Kind::kFloat,
      offsetof(pvz2_config_t, gamepad_trigger_threshold), 0,
      "L2/R2 press threshold when the pad reports triggers as axes (0..1).\n"

@@ -82,6 +82,12 @@ int pvz2_game_on_world_map(void);
 /* Returns 1 while the main menu (title screen with the "Play" button and the news carousel) is shown. */
 int pvz2_game_on_main_menu(void);
 
+/* Returns 1 while the Zen Garden (the greenhouse with the plant pots) is shown. */
+int pvz2_game_in_zen_garden(void);
+
+/* Returns 1 while the store is shown. */
+int pvz2_game_in_store(void);
+
 /* Returns 1 when the level being played has a conveyor belt instead of a seed bank (the last level
  * file the game read had a ConveyorSeedBankProperties module). */
 int pvz2_game_level_has_conveyor(void);

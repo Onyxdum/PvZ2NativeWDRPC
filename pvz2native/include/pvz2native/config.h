@@ -223,6 +223,10 @@ typedef struct pvz2_config {
     float gamepad_stick_speed;
     float gamepad_stick_deadzone;
     float gamepad_trigger_threshold;
+    int gamepad_manual_mowers; /* the player has the mower upgrade: the lawn selector reaches the mowers */
+    int gamepad_rumble;              /* the controller vibrates at all (default on) */
+    int gamepad_rumble_game_sounds;  /* ...also for game events: plants, explosions, world hazards (default on) */
+    char gamepad_rumble_off[512];    /* comma-separated plants / sound names that never vibrate */
 
     /* [gamepad_binds] -- button -> bind_* name (empty bind_name = NULL). */
     unsigned gamepad_bind_count;
