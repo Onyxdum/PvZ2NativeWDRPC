@@ -13,6 +13,7 @@
 #include <pvz2native/diagnostics/verbose.h>
 #include <pvz2native/gfx/gl_requirements.h>
 #include <pvz2native/gfx/cloud_icon.h>
+#include <pvz2native/gfx/feastivus_art.h>
 #include <pvz2native/gfx/joust_avatars.h>
 #include <pvz2native/gfx/menu_banner.h>
 #include <pvz2native/surface.h>
@@ -983,8 +984,24 @@ void gl_glCompressedTexImage2D(GuestCall &c) {
     const int menu_dim = (internalformat == 0x8D64 /* GL_ETC1_RGB8_OES */ && level == 0)
                              ? pvz2native::menu_banner::match_color(data, imageSize, width, height)
                              : 0;
+    /* 4.5.2 world map atlas on a Feastivus day (gfx/feastivus_art.cpp): decoded to RGB8 like the menu one. */
+    const int feast_dim = (internalformat == 0x8D64 /* GL_ETC1_RGB8_OES */ && level == 0 && menu_dim == 0)
+                              ? pvz2native::feastivus_art::match_color(data, imageSize, width, height)
+                              : 0;
     if (internalformat == 0x8D64 /* GL_ETC1_RGB8_OES */ && level == 0)
         data = pvz2native::cloud_icon_filter_etc1(data, imageSize, width, height);
+    if (feast_dim != 0) {
+        static thread_local std::vector<std::uint8_t> feast_rgb;
+        if (etc1_decode((const std::uint8_t *)data, imageSize, width, height, feast_rgb)) {
+            glTexImage2D(c.arg(0), level, 0x8051 /* GL_RGB8 */, width, height, 0, 0x1907 /* GL_RGB */,
+                         0x1401 /* GL_UNSIGNED_BYTE */, feast_rgb.data());
+            report_gl_error(c, "glTexImage2D(world map atlas ETC1->RGB8)");
+            GLint bound = 0;
+            glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+            pvz2native::feastivus_art::uploaded(feast_dim, false, (std::uint32_t)bound);
+            return;
+        }
+    }
 
     /* ... and decoded to RGB8, so the owner's main menu banner can be painted into it later. */
     if (menu_dim != 0) {
@@ -1079,6 +1096,7 @@ void gl_glDeleteTextures(GuestCall &c) {
     for (GLsizei i = 0; names != nullptr && i < (GLsizei)c.arg(0); ++i) {
         pvz2native::joust_avatars::deleted(names[i]);
         pvz2native::menu_banner::deleted(names[i]);
+        pvz2native::feastivus_art::deleted(names[i]);
     }
     glDeleteTextures(c.arg(0), names);
 }
@@ -1335,14 +1353,20 @@ void gl_glTexEnvf(GuestCall &c) {
 void gl_glTexImage2D(GuestCall &c) {
     const void *pixels = c.ptr(c.arg(8));
     /* The main menu atlas carries its alpha as a separate GL_ALPHA image. */
-    int avatar_atlas = -1, menu_dim = 0;
+    int avatar_atlas = -1, menu_dim = 0, feast_dim = 0;
     if (c.arg(1) == 0 && c.arg(6) == 0x1906 /* GL_ALPHA */ && c.arg(7) == 0x1401 /* GL_UNSIGNED_BYTE */) {
         menu_dim = pvz2native::menu_banner::match_alpha(pixels, (int)c.arg(3), (int)c.arg(4));
+        if (menu_dim == 0) feast_dim = pvz2native::feastivus_art::match_alpha(pixels, (int)c.arg(3), (int)c.arg(4));
         pixels = pvz2native::cloud_icon_filter_alpha(pixels, (int)c.arg(3), (int)c.arg(4));
         avatar_atlas = pvz2native::joust_avatars::match_alpha(pixels, (int)c.arg(3), (int)c.arg(4));
     }
     glTexImage2D(c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4), c.arg(5),
                               c.arg(6), c.arg(7), pixels);
+    if (feast_dim != 0) {
+        GLint bound = 0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+        pvz2native::feastivus_art::uploaded(feast_dim, true, (std::uint32_t)bound);
+    }
     if (menu_dim != 0) {
         GLint bound = 0;
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
@@ -1362,15 +1386,21 @@ void gl_glTexParameteri(GuestCall &c) {
 void gl_glTexSubImage2D(GuestCall &c) {
     const void *pixels = c.ptr(c.arg(8));
     /* Atlas alpha arrives as one full-size sub-upload into a texture allocated empty. */
-    int avatar_atlas = -1, menu_dim = 0;
+    int avatar_atlas = -1, menu_dim = 0, feast_dim = 0;
     if (c.arg(1) == 0 && c.arg(2) == 0 && c.arg(3) == 0 && c.arg(6) == 0x1906 /* GL_ALPHA */ &&
         c.arg(7) == 0x1401 /* GL_UNSIGNED_BYTE */) {
         menu_dim = pvz2native::menu_banner::match_alpha(pixels, (int)c.arg(4), (int)c.arg(5));
+        if (menu_dim == 0) feast_dim = pvz2native::feastivus_art::match_alpha(pixels, (int)c.arg(4), (int)c.arg(5));
         pixels = pvz2native::cloud_icon_filter_alpha(pixels, (int)c.arg(4), (int)c.arg(5));
         avatar_atlas = pvz2native::joust_avatars::match_alpha(pixels, (int)c.arg(4), (int)c.arg(5));
     }
     glTexSubImage2D(c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4), c.arg(5),
                                   c.arg(6), c.arg(7), pixels);
+    if (feast_dim != 0) {
+        GLint bound = 0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+        pvz2native::feastivus_art::uploaded(feast_dim, true, (std::uint32_t)bound);
+    }
     if (menu_dim != 0) {
         GLint bound = 0;
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);

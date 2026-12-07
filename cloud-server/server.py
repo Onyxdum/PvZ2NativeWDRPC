@@ -708,6 +708,29 @@ def event_template(orig, holiday):
     return max(runs[-3:], key=len) if runs else []
 
 
+# Holidays whose prize animations are in a version's OBB although the rest of their art is not: there a
+# generic day still gets the holiday's own prizes (4.5.2 has every Feastivus gift box, LOTD_PRESENTS_*).
+# Measured on the OBBs, like EVENT_ART.
+EVENT_PRIZES_ONLY = {"4.5": {"xmas"}}
+PRIZE_KEYS = ("PinataPopAnims", "BigPinataAnimation", "BigPinataScaleWithCenterOverride", "BigPinataOffset",
+              "MegaPinataHitCount", "PinataSounds", "ConfettiEffect")
+
+
+def holiday_prizes_only(holidays, holiday):
+    """A "<holiday>_prizes" holiday: "default" (its banner, no zombie or lawn swaps) with the prize boxes,
+    their sounds and hit count of <holiday>. None if either is missing."""
+    by = {h.get("Name"): h for h in holidays}
+    if "default" not in by or holiday not in by:
+        return None
+    h = json.loads(json.dumps(by["default"]))
+    h["Name"] = holiday + "_prizes"
+    for k in PRIZE_KEYS:
+        if k in by[holiday]:
+            h[k] = by[holiday][k]
+    h["UseHolidayAssetSwaps"] = False
+    return h
+
+
 def event_art_ok(ver, holiday):
     have, total = EVENT_ART.get(ver, {}).get(holiday, [0, 1])
     return total == 0 or have == total
@@ -795,6 +818,7 @@ def events_build(data):
             continue
         d = json.loads(json.dumps(orig))
         sched = d["objects"][0]["objdata"]["Schedules"]
+        holidays = d["objects"][0]["objdata"]["HolidayEvents"]
         taken = {}
         for e in evs:
             tpl = event_template(orig, e["holiday"])
@@ -818,6 +842,12 @@ def events_build(data):
                     t["HolidayBannerName"] = e["banner"]
                 if generic:
                     t["Holiday"] = "default"
+                    if e["holiday"] in EVENT_PRIZES_ONLY.get(ver, ()):
+                        prizes = holiday_prizes_only(holidays, e["holiday"])
+                        if prizes is not None:
+                            if not any(h.get("Name") == prizes["Name"] for h in holidays):
+                                holidays.append(prizes)
+                            t["Holiday"] = prizes["Name"]
                     t.pop("HolidayBannerName", None)
                     t["LootCommonPinata"], t["LootValuablePinata"] = "Common", "Valuable"
                 sched.append(t)
@@ -3514,6 +3544,15 @@ if __name__ == "__main__":
             news_build()  # an older news file (alias NewsData) is rewritten as the screen expects it
     except Exception as ex:
         print("[news] could not rebuild the news: %s" % ex)
+    try:
+        with EVENTS_LOCK:  # the events' lod_config files follow this server's rules (e.g. 4.5.2 Feastivus prizes)
+            _ev = events_load()
+            if _ev["events"]:
+                for _p in events_build(_ev):
+                    print("[events] %s" % _p)
+                events_save(_ev)
+    except Exception as ex:
+        print("[events] could not rebuild the events: %s" % ex)
     threading.Thread(target=news_releases_loop, daemon=True).start()
     print(f"[PvZ2 Cloud Server] Listening on 0.0.0.0:{PORT} (saves -> {DATA_DIR})")
     ThreadingHTTPServer(("0.0.0.0", PORT), SaveHandler).serve_forever()

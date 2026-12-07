@@ -170,6 +170,7 @@ typedef struct pvz2_config {
      * resolved against the executable's folder. */
     char so_path[512];
     char obb_path[512];
+    char obb_661_path[512]; /* [paths] obb_661: a 6.6.1 OBB for 4.5.2's Feastivus banner (optional) */
     char save_dir[512];
 
     /* [shortcuts] -- dynamic binds parsed from keys `bind_*` with format

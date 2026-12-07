@@ -22,6 +22,7 @@
 #include <pvz2native/engine/engine.h>
 #include <pvz2native/gfx/joust_avatars.h>
 #include <pvz2native/gfx/menu_banner.h>
+#include <pvz2native/gfx/feastivus_art.h>
 #include <pvz2native/quest_fix.h>
 #include <pvz2native/game/patches.h>
 #include <pvz2native/game/symbols.h>
@@ -193,6 +194,7 @@ extern "C" int pvz2_session_frame(pvz2_session_t *s) {
 
     engine::draw_frame(&s->img, &s->rt, s->frames_run);
     ++s->frames_run;
+    pvz2native::feastivus_art::tick_gl();
     diag::after_frame(&s->img, &s->rt, s->frames_run);
 
     /* The lifecycle only ENQUEUES applicationDidBecomeActive; the handler that

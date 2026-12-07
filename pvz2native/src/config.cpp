@@ -98,6 +98,11 @@ const Setting kSettings[] = {
      nullptr, nullptr},
     {"paths", "obb", nullptr, Kind::kPath, offsetof(pvz2_config_t, obb_path),
      sizeof(g_config.obb_path), nullptr, nullptr, nullptr},
+    {"paths", "obb_661", nullptr, Kind::kPath, offsetof(pvz2_config_t, obb_661_path),
+     sizeof(g_config.obb_661_path),
+     "4.5.2 only: a 6.6.1 data.obb to take Feastivus's world map banner from during a Feastivus\n"
+     "event (4.5.2's own OBB has none). Not needed when versions/6.6.1/ is next to versions/4.5.2/.",
+     nullptr, "C:/Games/PvZ2_6.6.1/versions/6.6.1/data.obb"},
     {"paths", "save", nullptr, Kind::kPath, offsetof(pvz2_config_t, save_dir),
      sizeof(g_config.save_dir),
      "Where persisted settings go (see persist_saves). Leave unset to store\n"
