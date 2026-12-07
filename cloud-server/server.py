@@ -2578,7 +2578,7 @@ button.x{background:none;border:0;color:var(--bad);cursor:pointer;font:inherit}
 .mut{color:var(--mut);font-size:13px}
 </style></head><body>
 <header><h1>Panel PvZ2Native</h1><span class="mut" id="who"></span>
-<input id="key" type="password" placeholder="Clave de admin" autocomplete="current-password"><button class="s" id="login">Entrar</button></header>
+<input id="key" type="password" placeholder="Clave de admin" autocomplete="current-password"><label class="mut" id="rememberL"><input type="checkbox" id="remember" checked> Recordar en este navegador</label><button class="s" id="login">Entrar</button><button class="s" id="logout" style="display:none">Salir</button></header>
 <nav id="tabs"><button data-t="ev" class="on">Eventos de temporada</button><button data-t="bz">Batallaz</button><button data-t="nw">Noticias del menú</button><button data-t="cdn">Archivos CDN</button></nav>
 <main>
 <div id="gate" class="card">Escribe la clave de admin (el archivo <code>_admin_key</code> del servidor) y pulsa Entrar.</div>
@@ -2649,16 +2649,20 @@ button.x{background:none;border:0;color:var(--bad);cursor:pointer;font:inherit}
 </main>
 <script>
 const $=s=>document.querySelector(s);let KEY="",S=null,editing=null;
-try{KEY=sessionStorage.getItem("pvz2key")||""}catch(e){}
+/* The key stays in this browser (localStorage) when "Recordar" is ticked, else only for the tab. */
+try{KEY=localStorage.getItem("pvz2key")||sessionStorage.getItem("pvz2key")||""}catch(e){}
+function forgetKey(){try{localStorage.removeItem("pvz2key");sessionStorage.removeItem("pvz2key")}catch(e){}}
 const esc=s=>String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 async function api(path,opt){opt=opt||{};opt.headers=Object.assign({"X-Admin-Key":KEY},opt.headers||{});
  const r=await fetch(path,opt);let j={};try{j=await r.json()}catch(e){j={ok:false,errors:["respuesta no válida ("+r.status+")"]}}
- if(r.status==403){j.errors=["Clave incorrecta"]}return [r.status,j]}
+ if(r.status==403){j.errors=["Clave incorrecta"];forgetKey()}return [r.status,j]}
 function msg(el,j,okText){const e=$(el);if(j.ok){e.className="msg ok";e.textContent=okText+((j.warnings&&j.warnings.length)?"\n"+j.warnings.join("\n"):"")+((j.problems&&j.problems.length)?"\n"+j.problems.join("\n"):"")}else{e.className="msg err";e.textContent=(j.errors||["Error"]).join("\n")}}
 document.querySelectorAll("#tabs button").forEach(b=>b.onclick=()=>{document.querySelectorAll("#tabs button").forEach(x=>x.classList.toggle("on",x==b));document.querySelectorAll("section").forEach(s=>s.classList.toggle("on",S&&s.id==b.dataset.t))});
-$("#login").onclick=()=>{KEY=$("#key").value.trim();try{sessionStorage.setItem("pvz2key",KEY)}catch(e){}load()};
+$("#login").onclick=()=>{KEY=$("#key").value.trim();forgetKey();try{($("#remember").checked?localStorage:sessionStorage).setItem("pvz2key",KEY)}catch(e){}load()};
+$("#key").onkeydown=e=>{if(e.key=="Enter")$("#login").click()};
+$("#logout").onclick=()=>{forgetKey();location.reload()};
 async function load(){const [c,j]=await api("/admin/api/state");if(!j.ok){$("#gate").textContent=(j.errors||["Error"]).join(" ");$("#gate").style.display="";return}
- S=j;$("#gate").style.display="none";$("#key").style.display="none";$("#login").style.display="none";$("#who").textContent="Conectado";
+ S=j;$("#gate").style.display="none";$("#key").style.display="none";$("#login").style.display="none";$("#rememberL").style.display="none";$("#logout").style.display="";$("#who").textContent="Conectado";
  const t=document.querySelector("#tabs button.on").dataset.t;document.querySelectorAll("section").forEach(s=>s.classList.toggle("on",s.id==t));
  renderEvents();renderBz();renderNews();renderCdn()}
 // ---- events
