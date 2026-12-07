@@ -193,6 +193,10 @@ private:
     };
     std::vector<ModalTarget> modal_targets_;
     bool modal_up_ = false;
+    /* The window is a "are you sure?" over the pause menu (the box walks its buttons); other windows
+     * (settings, travel log...) are left to the free cursor, like the rest of the menus. */
+    bool modal_board_ = false;
+    Uint32 pause_seen_ms_ = 0; /* last time the pause menu was on screen */
     int modal_focus_ = 0;
     float modal_focus_x_ = 0.5f, modal_focus_y_ = 0.5f;
     Uint32 modal_probe_ms_ = 0;
@@ -210,6 +214,7 @@ private:
     std::string bound_action(SDL_GameControllerButton button) const;
     void lawn_action(const std::string &action);
     void activate_power(int n);
+    float chooser_upgrade_x() const;
     float chooser_zen_x() const;
     int handle_map_button(SDL_GameControllerButton button, bool down);
     void tick_map_triggers();
@@ -321,6 +326,10 @@ private:
      * level objectives is up. */
     std::vector<float> chooser_rows_;
     bool chooser_panel_ = false;
+    /* The rows only change once two probes in a row agree (a card being dragged, the list scrolling or an
+     * animation in front of the panel made the box jump), and the panel is only lost after a few misses. */
+    std::vector<float> chooser_cand_;
+    int chooser_cand_n_ = 0, chooser_miss_ = 0;
     bool dialog_up_ = false;
     /* The pause menu is on screen (read from the frame too: the board's own pause flag is not always seen).
      * The lawn overlay hides and the D-pad walks its three buttons: 0 save & quit, 1 retry, 2 resume. */
@@ -354,6 +363,18 @@ private:
     float power_timer_ = 0.0f;
     int pointer_hidden_ = -1;   /* last state sent to pvz2_host_set_pointer_hidden (-1 = never) */
     bool event_banner_ = false; /* world map: the "Play event" banner is showing */
+    bool chooser_coin_up_ = false; /* 6.6.1 seed chooser: the purple coin "upgrade" button is showing */
+    bool chooser_gem_up_ = false;  /* ... and the green gem one */
+    const char *focus_version_ = nullptr; /* game version the focus points were built for */
+    /* Prompts fade in a moment after the screen changes, once the game's own transition has played. */
+    int draw_scene_ = 0;
+    /* The game dims the screen before a window slides in (level objectives, "are you sure?"...): a coarse
+     * grid of the frame's brightness against a slowly fading reference; much of it darker = dimmed. */
+    float dim_ref_[96] = {};
+    bool dim_ref_ok_ = false;
+    bool screen_dim_ = false;
+    Uint32 draw_scene_ms_ = 0;
+    float draw_alpha_ = 1.0f;
     bool map_loaded_ = false;   /* world map: its buttons are on screen (not the loading screen) */
     bool chooser_lt_prev_ = false, chooser_rt_prev_ = false;
 
@@ -632,6 +653,8 @@ MenuId GamepadModule::classify_shortcut_menu(const char *name) const {
     return MenuId::Top;
 }
 
+static bool map_bar_661();
+
 void GamepadModule::rebuild_focus_points() {
     focus_points_.clear();
     const pvz2_config_t *cfg = pvz2_config();
@@ -646,6 +669,11 @@ void GamepadModule::rebuild_focus_points() {
         } else {
             fp.nx = in->x;
             fp.ny = in->y;
+        }
+        /* 6.6.1 moved the Plant Food leaf to the left of its bar; the default binding is 4.5.2's place. */
+        if (!use_43_ && map_bar_661() && std::strcmp(in->name, "plant_food") == 0 && std::fabs(fp.nx - 0.37f) < 0.01f) {
+            fp.nx = 0.172f;
+            fp.ny = 0.946f;
         }
         fp.menu = classify_shortcut_menu(in->name);
         focus_points_.push_back(fp);
@@ -1679,7 +1707,7 @@ void GamepadModule::tick(float dt_sec) {
         tick_dpad_repeat(dt_sec);
         return;
     }
-    chooser_was_active_ = false;
+    if (!pvz2_game_in_seed_chooser()) chooser_was_active_ = false;
     if (grid_was_active_) {
         grid_was_active_ = false;
         pending_taps_.clear();
@@ -1763,6 +1791,11 @@ static const float kMapEventX = 0.154f, kMapEventY = 0.884f;
  * of the height from the left edge: the first button's right edge, the step between buttons, their bottom edge.
  * The prompts are centred a little inside each bottom-right corner. */
 static const float kMapBarRight0 = 0.1056f, kMapBarStep = 0.1171f, kMapBarBottom = 0.0880f;
+/* 6.6.1's top bar: back, almanac, vases, Zen Garden (no envelope), the buttons a little wider apart and
+ * taller; measured the same way. Taps go to each button's centre (half a button left of its right edge). */
+static const float kMapBar661Right0 = 0.1056f, kMapBar661Step = 0.1227f, kMapBar661Bottom = 0.0950f;
+static const float kMapBarHalfW = 0.044f, kMapBarCentreY = 0.055f;
+static bool map_bar_661() { return std::strcmp(pvz2native::sym().version, "6.6.1") == 0; }
 /* Seed chooser: "look at the lawn" (below pause, from the right edge, fractions of the height) and the
  * Zen Garden watering can (top left, fractions of the height). */
 static const float kViewLawnFromRight = 0.0602f, kViewLawnY = 0.162f;
@@ -1770,15 +1803,20 @@ static const float kChooserZenX = 0.0556f, kChooserZenY = 0.051f;
 static const float kChooserZenXLastStand = 0.2685f; /* Last Stand: the sun counter sits where it usually is */
 /* Seed chooser info panel: the plant's "upgrade" button (fractions of the height; x from the left edge). */
 static const float kUpgradeX = 0.5713f, kUpgradeY = 0.3824f;
+/* 6.6.1's panel has two: the purple coin "Mejora" (only once the plant has enough seed packets) and the
+ * green gem one; centres measured on 1920x1080 screenshots, same height as 4.5.2's. */
+static const float kUpgradeCoin661X = 0.6190f, kUpgradeGem661X = 0.8611f;
 
 bool GamepadModule::level_active() const {
     return grid_enabled_ && controller_mode_ && controller_ready() && !overlay_open() && pvz2_game_is_in_level() &&
-           !pvz2_game_is_paused() && grid_rows_ > 0 && grid_cols_ > 0 && !dialog_up_ && !pause_up_ && !power_active_;
+           !pvz2_game_is_paused() && grid_rows_ > 0 && grid_cols_ > 0 && !dialog_up_ && !pause_up_ && !modal_up_ &&
+           !power_active_;
 }
 
 bool GamepadModule::chooser_active() const {
     return grid_enabled_ && controller_mode_ && controller_ready() && !overlay_open() &&
-           pvz2_game_in_seed_chooser() && !pvz2_game_is_paused() && chooser_panel_ && !dialog_up_ && !pause_up_;
+           pvz2_game_in_seed_chooser() && !pvz2_game_is_paused() && chooser_panel_ && !dialog_up_ && !pause_up_ &&
+           !modal_up_;
 }
 
 /* A dialog (level objectives...) over the chooser or a level: the box hides and A presses "Continue". */
@@ -1790,7 +1828,7 @@ bool GamepadModule::dialog_active() const {
 /* The pause menu over a level or the chooser: the lawn overlay hides, the D-pad / left stick walks the three
  * buttons, A presses the framed one, B and Start resume. */
 bool GamepadModule::pause_menu_active() const {
-    return grid_enabled_ && controller_mode_ && controller_ready() && !overlay_open() && pause_up_ &&
+    return grid_enabled_ && controller_mode_ && controller_ready() && !overlay_open() && pause_up_ && !modal_up_ &&
            (pvz2_game_in_seed_chooser() || pvz2_game_is_in_level() || pvz2_game_is_paused());
 }
 
@@ -1819,19 +1857,23 @@ void GamepadModule::pause_move(DpadDir dir) {
 }
 
 /* World map: the controller presses its fixed buttons (the cursor still moves with the left stick). */
-/* The game's own windows (travel log, settings, "use upgrade?" ...) share one look: a flat brown panel
- * (171,112,66) with purple buttons, a red round close X and green sliders. Every 150 ms outside levels the
- * frame is read; if enough of a grid over the middle is that brown, the buttons, X and sliders are found as
- * blobs on a coarse grid, and the D-pad walks them (nearest one in the pressed direction), A presses, B the X,
- * left / right move a slider. */
+/* The "are you sure?" windows over the pause menu (quit, restart) share one look: a flat brown panel
+ * (171,112,66) with purple buttons. In a level or the seed chooser the frame is read every 150 ms; if enough
+ * of a grid over the middle is that brown, the buttons (and any X or slider) are found as blobs on a coarse
+ * grid, and the D-pad walks them, A presses. Windows outside levels are left to the free cursor. */
 bool GamepadModule::modal_active() const {
-    return controller_mode_ && controller_ready() && !overlay_open() && modal_up_ && !modal_targets_.empty();
+    return controller_mode_ && controller_ready() && !overlay_open() && modal_up_ && modal_board_ &&
+           !modal_targets_.empty();
 }
 
 void GamepadModule::probe_modal(SDL_Window *window) {
-    if (!window || !controller_ready() || !controller_mode_ || overlay_open() || pvz2_game_is_in_level() ||
-        pvz2_game_in_seed_chooser()) {
+    /* Only in levels (the seed chooser and the pause menu's "are you sure?" windows): everywhere else the
+     * menus keep the free cursor and their mapped buttons. */
+    const bool on_board = pvz2_game_is_in_level() || pvz2_game_in_seed_chooser() || pvz2_game_is_paused();
+    if (!window || !controller_ready() || !controller_mode_ || overlay_open() || !on_board) {
         modal_up_ = false;
+        modal_targets_.clear();
+        dim_ref_ok_ = false; /* start the brightness reference afresh in the next level */
         return;
     }
     const Uint32 now = SDL_GetTicks();
@@ -1847,6 +1889,31 @@ void GamepadModule::probe_modal(SDL_Window *window) {
     modal_buf_.resize(static_cast<size_t>(dw) * dh * 4);
     glReadPixels(0, 0, dw, dh, GL_RGBA, GL_UNSIGNED_BYTE, modal_buf_.data());
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    {
+        /* Brightness on a 12 x 8 grid. The reference follows brighter values at once and darker ones
+         * slowly (about half in 3.5 s), so a quick dimming shows up as many points well below it. */
+        int sig = 0, darker = 0;
+        for (int j = 0; j < 8; ++j) {
+            for (int i = 0; i < 12; ++i) {
+                const int k = j * 12 + i;
+                const unsigned char *q = modal_buf_.data() +
+                    (static_cast<size_t>(static_cast<int>((j + 0.5f) * dh / 8)) * dw +
+                     static_cast<int>((i + 0.5f) * dw / 12)) * 4;
+                const float l = 0.299f * q[0] + 0.587f * q[1] + 0.114f * q[2];
+                if (!dim_ref_ok_) {
+                    dim_ref_[k] = l;
+                    continue;
+                }
+                if (dim_ref_[k] > 40.0f) {
+                    ++sig;
+                    if (l < dim_ref_[k] * 0.72f) ++darker;
+                }
+                dim_ref_[k] = std::max(l, dim_ref_[k] * 0.97f);
+            }
+        }
+        screen_dim_ = dim_ref_ok_ && sig >= 20 && darker * 10 >= sig * 4;
+        dim_ref_ok_ = true;
+    }
     auto px = [&](int x, int y) { /* y from the top */
         return modal_buf_.data() + (static_cast<size_t>(dh - 1 - y) * dw + x) * 4;
     };
@@ -1955,7 +2022,26 @@ void GamepadModule::probe_modal(SDL_Window *window) {
         found.push_back(t);
     }
     /* A window is up when its close X is there, or when the flat brown panel fills the middle. */
-    modal_up_ = has_x || (panel >= 5 && !found.empty());
+    /* In a level or the seed chooser (a "are you sure?" over the pause menu) the lawn behind can be brown
+     * too: there the panel has to fill much of the middle, and the window needs a button. */
+    const bool board = pvz2_game_is_in_level() || pvz2_game_in_seed_chooser() || pvz2_game_is_paused();
+    /* Over the lawn a window only ever comes from the pause menu: one is only looked for right after the
+     * pause menu was up (or while one already is), so nothing on the lawn is taken for a window. */
+    const bool from_pause = pvz2_game_is_paused() || pause_up_ || (was && modal_board_) ||
+                            (pause_seen_ms_ != 0 && now - pause_seen_ms_ < 1500);
+    if (board) {
+        /* The pause menu's own buttons (y 0.75 or 0.88) are not the window's: an "are you sure?" over it has
+         * its buttons higher up (about 0.66). Only those count, so the pause menu itself is never a window. */
+        found.erase(std::remove_if(found.begin(), found.end(),
+                                   [](const ModalTarget &t) { return (t.y0 + t.y1) * 0.5f > 0.71f; }),
+                    found.end());
+    }
+    bool has_button = false;
+    for (const ModalTarget &t : found)
+        if (t.kind == 0) has_button = true;
+    /* The question's text covers part of the sampled panel: 6 of the 45 points are enough with a button. */
+    modal_up_ = board && from_pause && panel >= 6 && has_button;
+    modal_board_ = board;
     if (!modal_up_) {
         modal_targets_.clear();
         return;
@@ -2377,6 +2463,7 @@ void GamepadModule::probe_screen(SDL_Window *window) {
                      plain);
         pause_up_ = up;
         if (up) pause_layout_ = up452 ? 1 : 0;
+        if (up) pause_seen_ms_ = SDL_GetTicks();
         pause_btns_found_ = false;
         if (up) {
             /* The buttons: a row just above their text, where each is one stretch that is neither the brown
@@ -2413,6 +2500,9 @@ void GamepadModule::probe_screen(SDL_Window *window) {
                 }
                 pause_btns_found_ = true;
             }
+            /* A pause menu always shows its three buttons there; anything else (an "are you sure?" window
+             * over it, which is brown too) is left to the game-window navigator. */
+            if (!pause_btns_found_) pause_up_ = false;
             /* The sliders' knobs: just past where the green fill ends. */
             for (int k = 0; k < 2; ++k) {
                 const float sy = (pause_layout_ == 1 ? kSliderY452 : kSliderY661)[k];
@@ -2432,6 +2522,28 @@ void GamepadModule::probe_screen(SDL_Window *window) {
         }
     }
 
+    chooser_coin_up_ = chooser_gem_up_ = false;
+    if (chooser && map_bar_661()) {
+        /* Which upgrade buttons are there: the coin one's purple and the gem one's green, along a line
+         * through the buttons' middle (either can be missing). */
+        const int sx0 = static_cast<int>(0.50f * dh), sx1 = std::min(dw - 1, static_cast<int>(0.93f * dh));
+        const int sn = sx1 - sx0 + 1;
+        if (sn > 40) {
+            std::vector<unsigned char> line(static_cast<size_t>(sn) * 4);
+            glReadPixels(sx0, dh - 1 - static_cast<int>(kUpgradeY * dh), sn, 1, GL_RGBA, GL_UNSIGNED_BYTE,
+                         line.data());
+            int purple = 0, green = 0;
+            for (int i = 0; i < 40; ++i) {
+                const int xi = i * (sn - 1) / 39;
+                const unsigned char *q = line.data() + static_cast<size_t>(xi) * 4;
+                const float xh = static_cast<float>(sx0 + xi) / dh;
+                if (xh < 0.74f && q[2] > 100 && q[2] > q[1] + 40 && q[2] > q[0] + 30) ++purple;
+                if (xh > 0.79f && q[1] > 100 && q[1] > q[0] + 40 && q[1] > q[2] + 40) ++green;
+            }
+            chooser_coin_up_ = purple >= 3;
+            chooser_gem_up_ = green >= 2;
+        }
+    }
     if (chooser) {
         /* The card panel: x from 0.204H to 1.0H, y from 0.44H to 0.975H. */
         const float H = static_cast<float>(dh);
@@ -2444,39 +2556,99 @@ void GamepadModule::probe_screen(SDL_Window *window) {
             glReadPixels(x0, dh - 1 - ybot, w, h, GL_RGBA, GL_UNSIGNED_BYTE, probe_buf_.data());
             const int step = std::max(1, w / 72);
             std::vector<int> v;
-            std::vector<bool> gap(static_cast<size_t>(h));
+            std::vector<float> prof(static_cast<size_t>(h));
             for (int r = 0; r < h; ++r) {
                 /* buffer row 0 is the bottom of the rectangle */
                 const unsigned char *line = probe_buf_.data() + static_cast<size_t>(h - 1 - r) * w * 4;
                 v.clear();
                 for (int x = 0; x < w; x += step) v.push_back(lum(line + x * 4));
                 std::sort(v.begin(), v.end());
-                gap[static_cast<size_t>(r)] = v[v.size() * 9 / 10] < 75;
+                prof[static_cast<size_t>(r)] = static_cast<float>(v[v.size() * 9 / 10]);
             }
-            /* A row of cards: a run of non-gap pixel rows between two gaps, about a card tall. */
-            int start = -1;
-            for (int r = 0; r <= h; ++r) {
-                const bool g = r == h || gap[static_cast<size_t>(r)];
-                if (!g && start < 0) start = r;
-                if (g && start >= 0) {
-                    const float len = static_cast<float>(r - start) / H;
-                    if (start > 0 && r < h && len > 0.080f && len < 0.125f)
-                        rows.push_back((ytop + (start + r) * 0.5f) / H);
-                    start = -1;
+            /* The cards are always kCardStepY apart; only the scroll position changes. Find it as the offset
+             * whose gap lines (one per step) are darkest, instead of reading each row on its own: the thin
+             * gaps between 6.6.1's cards were missed now and then and the box jumped between rows. */
+            const float pitch = kCardStepY * H;
+            const int np = std::max(1, static_cast<int>(pitch));
+            auto band = [&](float y) { /* mean of 3 pixel rows around y, -1 outside */
+                const int c = static_cast<int>(y + 0.5f);
+                if (c < 1 || c >= h - 1) return -1.0f;
+                return (prof[static_cast<size_t>(c - 1)] + prof[static_cast<size_t>(c)] +
+                        prof[static_cast<size_t>(c + 1)]) / 3.0f;
+            };
+            auto mean_at = [&](float first) {
+                float sum = 0.0f;
+                int n = 0;
+                for (float y = first; y < h; y += pitch) {
+                    const float b = band(y);
+                    if (b >= 0.0f) { sum += b; ++n; }
+                }
+                return n >= 3 ? sum / n : 1e9f;
+            };
+            int best = -1;
+            float best_gap = 1e9f;
+            for (int ph = 0; ph < np; ++ph) {
+                const float g = mean_at(static_cast<float>(ph));
+                if (g < best_gap) { best_gap = g; best = ph; }
+            }
+            if (best >= 0) {
+                const float card = mean_at(best + pitch * 0.5f) < 1e8f ? mean_at(best + pitch * 0.5f) : 0.0f;
+                /* a real panel: dark gaps, bright cards between them */
+                if (best_gap < 170.0f && card - best_gap > 60.0f) {
+                    for (float g = static_cast<float>(best) - pitch; g < h; g += pitch) {
+                        const float c = (ytop + g + pitch * 0.5f) / H;
+                        if (c >= 0.48f && c <= 0.945f) rows.push_back(c);
+                    }
                 }
             }
         }
-        chooser_rows_ = rows;
-        chooser_panel_ = rows.size() >= 2;
+        auto same_rows = [](const std::vector<float> &a, const std::vector<float> &b) {
+            if (a.size() != b.size()) return false;
+            for (size_t i = 0; i < a.size(); ++i)
+                if (std::fabs(a[i] - b[i]) > 0.012f) return false;
+            return true;
+        };
+        if (same_rows(rows, chooser_cand_)) {
+            ++chooser_cand_n_;
+        } else {
+            chooser_cand_ = rows;
+            chooser_cand_n_ = 1;
+        }
+        if (rows.size() >= 2) {
+            chooser_miss_ = 0;
+            if (chooser_cand_n_ >= 2 && !same_rows(rows, chooser_rows_)) {
+                /* Keep the box where it was on screen: the nearest of the new rows. */
+                if (chooser_col_ >= 1 && chooser_row_ >= 1 && chooser_row_ <= static_cast<int>(chooser_rows_.size())) {
+                    const float y = chooser_rows_[static_cast<size_t>(chooser_row_ - 1)];
+                    int best = 1;
+                    for (int r = 1; r <= static_cast<int>(rows.size()); ++r)
+                        if (std::fabs(rows[r - 1] - y) < std::fabs(rows[best - 1] - y)) best = r;
+                    chooser_row_ = best;
+                }
+                chooser_rows_ = rows;
+            }
+        } else if (++chooser_miss_ >= 4) {
+            chooser_rows_.clear();
+        }
+        chooser_panel_ = chooser_rows_.size() >= 2;
         if (chooser_col_ >= 1 && !chooser_rows_.empty() && chooser_row_ > static_cast<int>(chooser_rows_.size()))
             chooser_row_ = static_cast<int>(chooser_rows_.size());
     } else {
         chooser_panel_ = false;
+        chooser_rows_.clear();
+        chooser_cand_.clear();
+        chooser_cand_n_ = chooser_miss_ = 0;
     }
     glBindFramebuffer(GL_FRAMEBUFFER, prev_fbo);
 }
 
 float GamepadModule::right_edge_nx(float from_right_h) const { return 1.0f - from_right_h / aspect(); }
+
+float GamepadModule::chooser_upgrade_x() const {
+    if (!map_bar_661()) return kUpgradeX;
+    if (chooser_coin_up_) return kUpgradeCoin661X;
+    return chooser_gem_up_ ? kUpgradeGem661X : -1.0f; /* -1: no upgrade button */
+}
 
 float GamepadModule::chooser_zen_x() const {
     return pvz2_game_level_last_stand() ? kChooserZenXLastStand : kChooserZenX;
@@ -2913,9 +3085,18 @@ int GamepadModule::handle_chooser_button(SDL_GameControllerButton button, bool d
             if (down) chooser_col_ = 0; /* jump to the seed bank */
             return 1;
         case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:
-            /* The "upgrade" button of the plant shown in the info panel. */
-            if (down) {
-                queue_tap(0.0f, kUpgradeX / aspect(), kUpgradeY);
+            /* The "upgrade" button of the plant shown in the info panel (6.6.1: the coin one when it is
+             * showing, else the gem one). */
+            if (down && chooser_upgrade_x() > 0.0f) {
+                queue_tap(0.0f, chooser_upgrade_x() / aspect(), kUpgradeY);
+                rumble_now(0.10f, 0.15f, 50);
+            }
+            return 1;
+        case SDL_CONTROLLER_BUTTON_LEFTSTICK:
+            /* 6.6.1: the gem upgrade, next to the coin one (RB) once the plant is ready. */
+            if (!map_bar_661()) return 0;
+            if (down && chooser_gem_up_) {
+                queue_tap(0.0f, kUpgradeGem661X / aspect(), kUpgradeY);
                 rumble_now(0.10f, 0.15f, 50);
             }
             return 1;
@@ -3112,7 +3293,7 @@ void GamepadModule::tick_grid(float dt_sec) {
         tick_chooser(dt_sec);
         return;
     }
-    chooser_was_active_ = false;
+    if (!pvz2_game_in_seed_chooser()) chooser_was_active_ = false;
     if (!grid_was_active_) {
         /* Entering a level: start on the middle row, first column, first packet. */
         grid_was_active_ = true;
@@ -3156,7 +3337,14 @@ int GamepadModule::handle_map_button(SDL_GameControllerButton button, bool down)
     float nx = -1.0f, ny = -1.0f;
     switch (button) {
         case SDL_CONTROLLER_BUTTON_B: bind = "back"; break;
-        case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: bind = "zen_garden"; break;
+        case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:
+            if (map_bar_661()) { /* 6.6.1: the Zen Garden is the fourth button */
+                nx = (kMapBar661Right0 + 3 * kMapBar661Step - kMapBarHalfW) / aspect();
+                ny = kMapBarCentreY;
+            } else {
+                bind = "zen_garden";
+            }
+            break;
         case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: nx = kMapAlmanacX; ny = kMapAlmanacY; break;
         case SDL_CONTROLLER_BUTTON_X: nx = kMapJournalX; ny = kMapJournalY; break;
         case SDL_CONTROLLER_BUTTON_Y: nx = kMapShopX; ny = kMapShopY; break;
@@ -3183,7 +3371,10 @@ void GamepadModule::tick_map_triggers() {
     const bool rt = trigger_to_float(SDL_GameControllerGetAxis(controller_, SDL_CONTROLLER_AXIS_TRIGGERRIGHT)) >=
                     trigger_threshold_;
     if (lt && !l2_prev_) {
-        queue_tap_bind(0.0f, "vasebreaker");
+        if (map_bar_661()) /* 6.6.1: the vases are the third button */
+            queue_tap(0.0f, (kMapBar661Right0 + 2 * kMapBar661Step - kMapBarHalfW) / aspect(), kMapBarCentreY);
+        else
+            queue_tap_bind(0.0f, "vasebreaker");
         rumble_now(0.10f, 0.15f, 50);
     }
     if (rt && !r2_prev_ && event_banner_) {
@@ -3384,7 +3575,7 @@ void GamepadModule::draw_icon(int icon, float cx, float cy, float h) const {
     const float u0 = static_cast<float>(r.x) / kAtlasW, u1 = static_cast<float>(r.x + r.w) / kAtlasW;
     const float v0 = static_cast<float>(r.y) / kAtlasH, v1 = static_cast<float>(r.y + r.h) / kAtlasH;
     const float x = cx - w * 0.5f, y = cy - h * 0.5f;
-    glColor4f(1, 1, 1, 1);
+    glColor4f(1, 1, 1, draw_alpha_);
     glBegin(GL_QUADS);
     glTexCoord2f(u0, v0); glVertex2f(x, y);
     glTexCoord2f(u1, v0); glVertex2f(x + w, y);
@@ -3412,7 +3603,7 @@ void GamepadModule::draw_corner_box(float x, float y, float w, float h, int styl
     const float vb0 = static_cast<float>(rb.y) / kAtlasH, vb1 = static_cast<float>(rb.y + rb.h) / kAtlasH;
 
     const float br = 0.92f + 0.08f * pulse;
-    glColor4f(br, br, br, 1.0f);
+    glColor4f(br, br, br, draw_alpha_);
     glBegin(GL_QUADS);
     /* Top-left */
     glTexCoord2f(ut0, vt0); glVertex2f(x0, y0);
@@ -3461,7 +3652,7 @@ void GamepadModule::draw_seed_frame(float x, float y, float w, float h, float pu
     const float vs[4] = {v0, v1, v2, v3};
 
     const float br = 0.94f + 0.06f * pulse;
-    glColor4f(br, br, br, 1.0f);
+    glColor4f(br, br, br, draw_alpha_);
     glBegin(GL_QUADS);
     for (int iy = 0; iy < 3; ++iy) {
         for (int ix = 0; ix < 3; ++ix) {
@@ -3481,7 +3672,7 @@ void GamepadModule::draw_arrow(int icon, float tip_x, float tip_y, float sz, boo
     const float v0 = static_cast<float>(r.y) / kAtlasH, v1 = static_cast<float>(r.y + r.h) / kAtlasH;
     const float x = left ? (tip_x - sz * 0.10f) : (tip_x - sz * 0.50f);
     const float y = left ? (tip_y - sz * 0.50f) : (tip_y - sz * 0.88f);
-    glColor4f(1, 1, 1, 1);
+    glColor4f(1, 1, 1, draw_alpha_);
     glBegin(GL_QUADS);
     glTexCoord2f(u0, v0); glVertex2f(x, y);
     glTexCoord2f(u1, v0); glVertex2f(x + sz, y);
@@ -3491,6 +3682,12 @@ void GamepadModule::draw_arrow(int icon, float tip_x, float tip_y, float sz, boo
 }
 
 void GamepadModule::draw(SDL_Window *window) {
+    /* The focus points are first built before the version is picked; build them again once it is known
+     * (6.6.1 moves some buttons, see rebuild_focus_points). */
+    if (pvz2native::sym().version != focus_version_) {
+        focus_version_ = pvz2native::sym().version;
+        rebuild_focus_points();
+    }
     probe_modal(window);
     probe_screen(window);
     probe_conveyor(window);
@@ -3502,7 +3699,24 @@ void GamepadModule::draw(SDL_Window *window) {
     const bool menu = !pause && !dialog && !map && !power_cursor && !grid_ready() && menu_active();
     const bool zen = !pause && !dialog && !map && !menu && zen_active();
     const bool modal = !pause && !dialog && modal_active();
-    if (!window || (!grid_ready() && !dialog && !map && !power_cursor && !pause && !menu && !zen && !modal)) return;
+    const bool none = !window || (!grid_ready() && !dialog && !map && !power_cursor && !pause && !menu && !zen && !modal);
+    {
+        int scene = none ? 0
+                    : modal ? 1 : zen ? 2 : map ? 3 : menu ? 4 : pause ? 5 : dialog ? 6 : power_cursor ? 7
+                    : chooser_active() ? 8 : 9;
+        /* Seed chooser / lawn with the screen just dimmed: a window is on its way in, hide until it is
+         * recognised (or the screen brightens again). */
+        if ((scene == 8 || scene == 9) && screen_dim_) scene = 0;
+        const Uint32 now = SDL_GetTicks();
+        if (scene != draw_scene_) {
+            draw_scene_ = scene;
+            draw_scene_ms_ = now;
+        }
+        /* wait out the game's own transition (~0.25 s), then fade in over 0.2 s */
+        const float since = static_cast<float>(now - draw_scene_ms_) / 1000.0f;
+        draw_alpha_ = std::min(1.0f, std::max(0.0f, (since - 0.25f) / 0.20f));
+    }
+    if (none || draw_scene_ == 0) return;
     int dw = 0, dh = 0;
     SDL_GL_GetDrawableSize(window, &dw, &dh);
     if (dw <= 0 || dh <= 0) return;
@@ -3660,7 +3874,13 @@ void GamepadModule::draw(SDL_Window *window) {
                 const FocusPoint &f = focus_points_[static_cast<size_t>(idx)];
                 draw_icon(icon, f.nx * W + off, f.ny * H + off, icon_h * 0.85f);
             };
-            if (pvz2native::sym().patch.social_button_click_fn != 0) {
+            if (map_bar_661()) {
+                /* 6.6.1's top bar: back, almanac, vases, Zen Garden. */
+                const int slot_icon[4] = {B, LB, LT, RB};
+                for (int k = 0; k < 4; ++k)
+                    draw_icon(slot_icon[k], (kMapBar661Right0 + kMapBar661Step * k) * H, kMapBar661Bottom * H,
+                              icon_h * 0.85f);
+            } else if (pvz2native::sym().patch.social_button_click_fn != 0) {
                 /* 4.5.2's top bar: back, almanac, friends, vases, Zen Garden. Every prompt on its button's
                  * bottom-right corner, the same way. */
                 const int slot_icon[5] = {B, LB, START, LT, RB};
@@ -3705,7 +3925,14 @@ void GamepadModule::draw(SDL_Window *window) {
             draw_icon(Y, rx - 0.135f * H, kRockY * H - 0.045f * H, icon_h);
             draw_icon(A, nx * W + cw * 0.5f, ny * H - ch * 0.5f, icon_h * 0.8f);
             draw_icon(X, kReselectX * H + 0.065f * H, kReselectY * H - 0.040f * H, icon_h);
-            draw_icon(RB, kUpgradeX * H + 0.125f * H, kUpgradeY * H, icon_h);
+            if (map_bar_661()) { /* on the buttons' top-right corners, clear of their prices */
+                if (chooser_upgrade_x() > 0.0f)
+                    draw_icon(RB, (chooser_upgrade_x() + (chooser_coin_up_ ? 0.133f : 0.087f)) * H,
+                              (kUpgradeY - 0.024f) * H, icon_h * 0.8f);
+                if (chooser_coin_up_ && chooser_gem_up_)
+                    draw_icon(L3, (kUpgradeGem661X + 0.087f) * H, (kUpgradeY - 0.024f) * H, icon_h * 0.8f);
+            } else
+                draw_icon(RB, kUpgradeX * H + 0.125f * H, kUpgradeY * H, icon_h);
             draw_icon(LT, chooser_zen_x() * H + 0.045f * H, kChooserZenY * H + 0.040f * H, icon_h * 0.9f);
             draw_icon(RT, (1.0f - kViewLawnFromRight / asp) * W - 0.040f * H, kViewLawnY * H + 0.040f * H,
                       icon_h * 0.9f);

@@ -319,11 +319,11 @@ const Setting kSettings[] = {
      "learns whether you own the upgrade the first time you hold a mower. 1 = always.",
      nullptr, "0"},
     {"gamepad", "rumble", nullptr, Kind::kBool, offsetof(pvz2_config_t, gamepad_rumble), 0,
-     "Controller vibration. 1 = on (default), 0 = off.", nullptr, "1"},
+     "Controller vibration. 1 = on (default), 0 = off.", "1", nullptr},
     {"gamepad", "rumble_game_sounds", nullptr, Kind::kBool, offsetof(pvz2_config_t, gamepad_rumble_game_sounds), 0,
      "Vibrate for the game's own events too (plant attacks and explosions, plant food,\n"
      "world hazards, waves). 1 = on (default), 0 = only the controller's own actions.",
-     nullptr, "1"},
+     "1", nullptr},
     {"gamepad", "rumble_off", nullptr, Kind::kString, offsetof(pvz2_config_t, gamepad_rumble_off),
      sizeof(g_config.gamepad_rumble_off),
      "Plants or sounds that never vibrate, separated by commas: any part of the game's\n"
