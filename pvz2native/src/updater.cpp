@@ -1178,6 +1178,12 @@ void linux_download(Release rel, Asset asset, bool spanish) {
         g_staged_work = work;
         g_staged_spanish = spanish;
     }
+    /* The version, next to the package: if this run never gets to install it (a crash, a hard exit), the
+     * next start installs this copy instead of downloading it again (see linux_resume_staged). */
+    if (FILE *f = fopen((work + "/tag").c_str(), "wb")) {
+        fwrite(rel.tag.data(), 1, rel.tag.size(), f);
+        fclose(f);
+    }
     g_stage = 2;
     pvz2_log("[updater] %s ready in %s, installs when the game closes", rel.tag.c_str(), root.c_str());
     queue_toast(spanish ? "PvZ2Native " + rel.tag + " descargado: se instalar\xC3\xA1 al cerrar el juego"
@@ -1257,7 +1263,9 @@ void linux_tick() {
 
 /* After SDL_Quit, at the very end of main: install the staged package and start the game again. */
 void linux_install_on_exit() {
-    if (g_stage.load() != 2) return;
+    int ready = 2;
+    if (!g_stage.compare_exchange_strong(ready, 3)) return; /* 3: installing / installed */
+    pvz2_log("[updater] installing %s before exit", g_staged_tag.c_str());
     namespace fs = std::filesystem;
     std::string root, tag, game, work;
     bool spanish;
@@ -1301,11 +1309,49 @@ void linux_install_on_exit() {
     }
 }
 
+/* A package an earlier run downloaded but never installed (it closed through a path that skipped the
+ * install): stage it again so it installs when this run closes. True when one was staged. */
+bool linux_resume_staged() {
+    namespace fs = std::filesystem;
+    const std::string game = game_dir_no_slash();
+    const std::string work = game + "/.pvz2_update";
+    std::error_code ec;
+    if (!fs::exists(work, ec)) return false;
+    std::string tag;
+    read_local_file(work + "/tag", tag);
+    while (!tag.empty() && (tag.back() == '\n' || tag.back() == '\r' || tag.back() == ' ')) tag.pop_back();
+    const std::string root = tag.empty() ? std::string() : pvz2_updater::package_root(work + "/files");
+    if (tag.empty() || root.empty() || !is_newer_version(tag, PVZ2NATIVE_APP_VERSION)) {
+        /* unknown, broken, or already installed: not worth keeping */
+        pvz2_log("[updater] removing an old update folder (%s)", tag.empty() ? "no version" : tag.c_str());
+        fs::remove_all(work, ec);
+        return false;
+    }
+    int idle = 0;
+    if (!g_stage.compare_exchange_strong(idle, 1)) return false;
+    const bool spanish = spanish_ui();
+    {
+        std::lock_guard<std::mutex> lock(g_linux_mutex);
+        g_staged_root = root;
+        g_staged_tag = tag;
+        g_staged_game = game;
+        g_staged_work = work;
+        g_staged_spanish = spanish;
+    }
+    g_stage = 2;
+    pvz2_log("[updater] %s was downloaded earlier and not installed yet: installs when the game closes",
+             tag.c_str());
+    queue_toast(spanish ? "PvZ2Native " + tag + " ya est\xC3\xA1 descargado: se instalar\xC3\xA1 al cerrar el juego"
+                        : "PvZ2Native " + tag + " is already downloaded: it installs when you close the game");
+    return true;
+}
+
 #endif /* !_WIN32 */
 
 void check_updates_worker() {
 #ifndef _WIN32
     report_last_install();
+    if (linux_resume_staged()) return;
 #endif
     Release rel;
     if (!fetch_release(rel)) return;

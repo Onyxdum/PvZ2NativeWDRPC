@@ -18,7 +18,8 @@ void pvz2_check_updates_async(void);
 /* Main thread, once per frame: shows a pending update notification. */
 void pvz2_updater_tick(void);
 
-/* Last thing main() does, after SDL_Quit: Linux installs a downloaded update here and
+/* Last thing main() does, after SDL_Quit (or pvz2_session_end, right before its hard exit
+ * when a guest thread will not stop): Linux installs a downloaded update here, once, and
  * starts the game again. No-op on Windows (its installer runs after the game exits). */
 void pvz2_updater_on_exit(void);
 

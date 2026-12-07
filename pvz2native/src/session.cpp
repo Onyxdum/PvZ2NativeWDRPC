@@ -29,6 +29,7 @@
 #include <pvz2native/runtime/dynarmic_config.h>
 #include <pvz2native/runtime/guest_runtime.h>
 #include <pvz2native/surface.h>
+#include <pvz2native/updater.h>
 #include <pvz2native/friends_screen.h>
 
 extern "C" {
@@ -248,6 +249,9 @@ extern "C" void pvz2_session_end(pvz2_session_t *s) {
      * If a worker stays forever in sem_wait, join times out -- freeing the
      * session then races the still-running Jit (SIGSEGV). Hard-exit instead. */
     if (!rt_::join_leftover_guest_threads(&s->rt)) {
+        /* main never gets back to its own pvz2_updater_on_exit from here: install a downloaded update
+         * (Linux) now, or it would sit in .pvz2_update forever. */
+        pvz2_updater_on_exit();
         std::fflush(stdout);
         std::_Exit(0);
     }
