@@ -5,9 +5,10 @@ project(pvz2native-core)
 file(GLOB_RECURSE SOURCE_FILES CONFIGURE_DEPENDS src/*.c src/*.cpp)
 list(APPEND SOURCE_FILES ../stb/stb_vorbis.c)
 
-# stb_vorbis decodes the official PvZ2 credits song (zombie_time.ogg) streamed
-# during the native CreditsWidget roll. Main gameplay audio uses the guest-vtable
-# bridge in src/dependencies/libopensles.cpp plus src/audio/audio_output.cpp.
+# stb_vorbis decodes the credits theme extracted from the player's .obb
+# (converted from Wwise Vorbis via src/audio/wem_to_ogg.cpp) during the native
+# CreditsWidget roll. Main gameplay audio uses the guest-vtable bridge in
+# src/dependencies/libopensles.cpp plus src/audio/audio_output.cpp.
 if (WIN32)
     add_executable(pvz2native WIN32 ${SOURCE_FILES})
     target_sources(pvz2native PRIVATE windows_resources.rc)

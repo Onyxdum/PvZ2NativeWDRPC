@@ -797,6 +797,32 @@ JoustReply joust_request(const std::string &method, const std::string &url, cons
                         joust_live_end();
                     }
                 }
+                /* Discord token dead, get Discord token again.
+                 * Throttle HTTP 401 notifications to once every 8s and queue a localized
+                 * toast (6 locales) telling the player to re-link Discord in Cloud Save. */
+                if (status == 401) {
+                    static std::atomic<std::int64_t> s_last_401_toast_ms{0};
+                    const std::int64_t now = steady_now_ms();
+                    std::int64_t prev = s_last_401_toast_ms.load(std::memory_order_relaxed);
+                    if (now - prev >= 8000 && s_last_401_toast_ms.compare_exchange_strong(prev, now)) {
+                        const pvz2_config_t *cfg = pvz2_config();
+                        const char *loc = (cfg && cfg->user_locale[0]) ? cfg->user_locale : "en";
+                        const char *msg = "Discord session expired: re-link your account in Cloud Save";
+                        if (std::strncmp(loc, "es", 2) == 0) {
+                            msg = "Sesi\xc3\xb3n de Discord caducada: vuelve a vincular tu cuenta en Guardado en la Nube";
+                        } else if (std::strncmp(loc, "fr", 2) == 0) {
+                            msg = "Session Discord expir\xc3\xa9""e : reconnectez votre compte dans Sauvegarde Cloud";
+                        } else if (std::strncmp(loc, "de", 2) == 0) {
+                            msg = "Discord-Sitzung abgelaufen: Konto im Cloud-Speicher neu verkn\xc3\xbcpfen";
+                        } else if (std::strncmp(loc, "pt", 2) == 0) {
+                            msg = "Sess\xc3\xa3o do Discord expirada: vincule sua conta novamente em Salvamento na Nuvem";
+                        } else if (std::strncmp(loc, "it", 2) == 0) {
+                            msg = "Sessione Discord scaduta: ricollega il tuo account in Salvataggio nel Cloud";
+                        }
+                        std::lock_guard<std::mutex> lk(g_live.mu);
+                        g_live.pending_toast = msg;
+                    }
+                }
                 pvz2_log("[joust] %s %s -> %s: HTTP %d", method.c_str(), url.c_str(), target.c_str(), status);
                 if (!body.empty()) pvz2_log("[joust]   request body (%zu bytes): %.600s", body.size(), body.c_str());
                 pvz2_log("[joust]   response: %.1500s", reply.body.c_str());

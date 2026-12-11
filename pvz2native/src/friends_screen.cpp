@@ -2436,15 +2436,13 @@ void friends_screen_draw_hud_button(SDL_Window *window) {
     {
         static std::vector<float> s_ref;
         static double s_ref_mean = 0.0, s_ref_var = 0.0;
-        static Uint64 s_last_ms = 0;
         static int s_ref_h = 0;
-        const Uint64 now = SDL_GetTicks64();
-        if (now - s_last_ms > 1000 || s_ref_h != wh) {
+        if (s_ref_h != wh) {
             s_ref.clear();
+            s_ref_mean = 0.0;
             s_ref_var = 0.0;
+            s_ref_h = wh;
         }
-        s_last_ms = now;
-        s_ref_h = wh;
 
         const float unit = (float)wh / 1536.0f;
         const int rx = (int)((784.0f + 22.0f) * unit), ry = (int)((32.0f + 20.0f) * unit);
@@ -2471,18 +2469,22 @@ void friends_screen_draw_hud_button(SDL_Window *window) {
             mean /= (double)cur.size();
             for (float v : cur) var += (v - mean) * (v - mean);
             var /= (double)cur.size();
-            if (s_ref.size() != cur.size() || var > s_ref_var) {
+            /* A lit News button has bright paper against dark trim; ignore dimmed loading or
+             * modal frames so they never get captured as the 100% reference. */
+            if (mean >= 65.0 && var >= 700.0 && (s_ref.size() != cur.size() || var > s_ref_var)) {
                 s_ref = cur;
                 s_ref_mean = mean;
                 s_ref_var = var;
             }
-            if (s_ref_var > 100.0) {
+            if (s_ref_var >= 700.0) {
                 double cov = 0.0;
                 for (std::size_t i = 0; i < cur.size(); ++i) cov += (cur[i] - mean) * (s_ref[i] - s_ref_mean);
                 cov /= (double)cur.size();
                 vis = std::max(0.0f, std::min(1.0f, (float)(cov / s_ref_var)));
                 if (vis > 0.92f) vis = 1.0f; /* small animations on the News button */
                 to_white = mean > s_ref_mean + 4.0;
+            } else {
+                vis = 0.0f;
             }
         }
         /* Dark fades keep the old look (ours darkened like the game's); white ones fade ours out. */
@@ -2494,7 +2496,9 @@ void friends_screen_draw_hud_button(SDL_Window *window) {
         }
     }
     g_hud_brightness = vis;
-    if (vis < 0.12f) {
+    /* Hide whenever a dark scrim (loading marigold or a modal like Settings) dims the HUD,
+     * since our button is drawn after the guest frame and would otherwise sit over dialogs. */
+    if (vis < 0.12f || (!to_white && vis < 0.70f)) {
         glMatrixMode(GL_TEXTURE);
         glPopMatrix();
         glMatrixMode(GL_MODELVIEW);

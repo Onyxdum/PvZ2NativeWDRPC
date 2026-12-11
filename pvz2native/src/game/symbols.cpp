@@ -212,6 +212,9 @@ const GameSymbols kVersions[] = {
             .social_button_agegate_call  = 0x8dcc7c,
             .player_info_vtable  = 0x10d8e18, /* PlayerInfo (coins at +0xa4, gems at +0xac) */
             .player_info_vtable2 = 0x10a48a8, /* its second base, at +0x58 */
+            .nightshade_init_fn  = 0x61fa30, /* PlantNightshade::Init (push {r4, lr}) */
+            .zomboss_node_init_reveal = { 0x8b3120, 0x8b31cc }, /* SetupZombossNodeState: ldr r1,[r0,#0x88] -> #0x8c */
+            .unlock_seq_child_check   = 0x8c62a4, /* ActionUnlockNodesSequence: cmp r7,#1 before SetLocked */
         },
         /* probe: the frame-gate field offsets are 9.6.1's; reading a 4.5.2 driver
          * at them printed plausible garbage, which is worse than printing

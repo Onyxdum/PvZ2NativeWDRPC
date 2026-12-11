@@ -1414,8 +1414,16 @@ void worker() {
                     restore_after_log();
                 }
                 continue;
-            } else if (ev == "state:Credits Shown=true") {
+            /* Credits RPC. If you are reading this, the credits were hell to implement, hope they
+             * don't do the same thing in PvZ 3.
+             * Detects the native Credits screen across 4.5.2 and 6.6.1 via Crashlytics state,
+             * Credits_ RSB loads, and the settings Credits button release event, clearing any
+             * active level state until Credits_ groups unload or state:Credits Shown=false fires. */
+            } else if (ev == "state:Credits Shown=true" ||
+                       ev_lower.rfind("rsb:credits_", 0) == 0 ||
+                       ev.find("Play_UI_Button_Main_Credits_Release") != std::string::npos) {
                 credits_open = true;
+                current_level.clear();
                 level_won = false;
                 travel_log_open = false;
                 vasebreaker_menu_open = false;
@@ -1426,6 +1434,7 @@ void worker() {
             } else if (ev == "state:Credits Shown=false") {
                 credits_open = false;
                 in_temp = false;
+                restore_after_log();
                 continue;
             }
 
@@ -1449,6 +1458,9 @@ void worker() {
                     if (tok == "UI_VaseBreakerMenu" || tok == "UI_Quests") {
                         return true;
                     }
+                    if (tok.rfind("Credits_", 0) == 0) {
+                        return true;
+                    }
                     pos = comma + 1;
                 }
                 return false;
@@ -1461,6 +1473,11 @@ void worker() {
                                           ev.find("Play_UI_Menu_Almanac_Close_") != std::string::npos ||
                                           delete_groups_has_exact_dialog(ev));
             if (is_dialog_close) {
+                if (credits_open && ev.find("Credits_") != std::string::npos) {
+                    credits_open = false;
+                    in_temp = false;
+                    restore_after_log();
+                }
                 if (travel_log_open) {
                     travel_log_open = false;
                     in_temp = false;

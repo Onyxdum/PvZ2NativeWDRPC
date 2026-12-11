@@ -937,11 +937,97 @@ void game_apply_late_patches(pvz2_elf_image_t *img) {
         install_svc_at(img, sym().patch.wwise_id_from_string_fn, kIdFromStringPush, "wwise.id_from_string",
                        [](GuestCall &call) {
             const std::uint32_t name_ptr = call.regs[0];
-            if (name_ptr != 0 && call.in_bounds(name_ptr, 1)) rumble_for_sound(call.cstr(name_ptr, 96));
+            if (name_ptr != 0 && call.in_bounds(name_ptr, 1)) {
+                const std::string ev = call.cstr(name_ptr, 96);
+                /* So for some reason there was a bug making the Pianist Zombie play his dying sound at the
+                 * start of every level that features him. This patch fixes that and also replaces the stupid
+                 * loud music in Battlez with a better one.
+                 * Preview Pianist zombies are removed when leaving the seed chooser ("LevelIntro") and
+                 * ZombiePiano::OnRemoveFromBoard unconditionally fires Play_Zomb_Piano_Music_Destroy; we
+                 * return 0 while !pvz2_game_is_in_level(). On 6.6.1, Play_Joust_Dashboard_Music is redirected
+                 * to the OBB PvZ Heroes event intro+loop via joust_music_start(). */
+                if (ev == "Play_Zomb_Piano_Music_Destroy" && !pvz2_game_is_in_level()) {
+                    call.regs[0] = 0;
+                    return;
+                }
+                rumble_for_sound(ev);
+                if (std::strcmp(sym().version, "6.6.1") == 0) {
+                    if (ev == "Play_Joust_Dashboard_Music") {
+                        if (joust_music_start()) {
+                            call.regs[0] = 0;
+                            return;
+                        }
+                    } else if (ev == "Stop_Joust_Dashboard_Music" ||
+                               ev == "Play_Music_Opening_Splash" ||
+                               ev == "Play_Music_World" ||
+                               ev == "Play_Zen_Garden_Music" ||
+                               ev == "Play_Zomboss_Music") {
+                        joust_music_fade_out();
+                    }
+                }
+            }
             emulate_push(call, {4, 5, 6}, call.lr());
             call.no_return();
             call.regs[15] = call.img->so_base + sym().patch.wwise_id_from_string_fn + 4;
         }, "sound rumble");
+    }
+
+    /* Another weird visual bug in this game version I had to patch because who knows how the OG devs
+     * didn't notice something so obvious.
+     * On 4.5.2, PlantNightshade::Init (0x61fa30) calls SetNumPetals(this, 3) before zeroing
+     * this->m_pfPetals (+0x10), so uninitialized heap garbage makes freshly planted Nightshades show
+     * their glowing blue Plant Food petals. Clear +0x10 on entry so SetNumPetals sees false. */
+    if (sym().patch.nightshade_init_fn != 0) {
+        constexpr std::uint32_t kNightshadeInitPush = 0xe92d4010u; /* push {r4, lr} */
+        install_svc_at(img, sym().patch.nightshade_init_fn, kNightshadeInitPush, "nightshade.init",
+                       [](GuestCall &call) {
+            const std::uint32_t self = call.regs[0];
+            if (self != 0 && call.in_bounds(self + 0x10u, 1)) {
+                *static_cast<std::uint8_t *>(call.ptr(self + 0x10u, 1)) = 0;
+            }
+            emulate_push(call, {4}, call.lr());
+            call.no_return();
+            call.regs[15] = call.img->so_base + sym().patch.nightshade_init_fn + 4;
+        }, "Nightshade uninitialized petals fix");
+    }
+
+    /* Fix for the Zomboss level unlock animation playing twice.
+     * On 4.5.2, SetupZombossNodeState (0x8b3120, 0x8b31cc) called vtable[+0x88] (PlayRevealAnim)
+     * instead of vtable[+0x8c] (SetUnlocked), playing the reveal early on map load; and
+     * ActionUnlockNodesSequence (0x8c62a4) only checked IsPlayingLabel("active") without the variant
+     * suffix ("active2"/"active3" on Modern Day 32-34), skipping SetLocked() before the light beam. */
+    for (std::uint32_t addr : sym().patch.zomboss_node_init_reveal) {
+        if (addr != 0) {
+            rewrite_word(img, addr, 0xe5901088u, 0xe590108cu, "WorldMap Zomboss init state");
+        }
+    }
+    if (sym().patch.unlock_seq_child_check != 0) {
+        constexpr std::uint32_t kCmpR7One = 0xe3570001u; /* cmp r7, #1 */
+        install_svc_at(img, sym().patch.unlock_seq_child_check, kCmpR7One, "worldmap.unlock_child",
+                       [](GuestCall &call) {
+            bool should_lock = (call.regs[7] == 1);
+            if (!should_lock && call.regs[6] != 0 && call.in_bounds(call.regs[6] + 0x168u, 4)) {
+                std::int32_t variant = 0;
+                std::memcpy(&variant, call.ptr(call.regs[6] + 0x168u, 4), 4);
+                if (variant > 0 && call.regs[10] != 0 && call.in_bounds(call.regs[10] + 0xcu, 4)) {
+                    std::uint32_t child = 0;
+                    std::memcpy(&child, call.ptr(call.regs[10] + 0xcu, 4), 4);
+                    if (child != 0 && call.in_bounds(child + 0xe1u, 2)) {
+                        const auto *flags = static_cast<const std::uint8_t *>(call.ptr(child + 0xe1u, 2));
+                        if (flags[0] != 0 && flags[1] == 0) {
+                            should_lock = true;
+                        }
+                    }
+                }
+            }
+            /* Replicate 0x8c62a8 (ldr r7, [sp, #0x14]) and 0x8c62ac (bne 0x8c6324). */
+            if (call.in_bounds(call.regs[13] + 0x14u, 4)) {
+                std::memcpy(&call.regs[7], call.ptr(call.regs[13] + 0x14u, 4), 4);
+            }
+            call.no_return();
+            const std::uint32_t base = sym().patch.unlock_seq_child_check;
+            call.regs[15] = call.img->so_base + (should_lock ? (base + 0xcu) : (base + 0x80u));
+        }, "WorldMap boss node unlock sequence fix");
     }
 
     /* Battlez names: the game carries a player's name as a number and builds the text key of one of its

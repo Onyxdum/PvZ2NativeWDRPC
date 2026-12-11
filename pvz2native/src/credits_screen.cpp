@@ -5,6 +5,7 @@
 #include <pvz2native/credits_screen.h>
 #include "credits_data.h"
 
+#include <pvz2native/audio/wem_to_ogg.h>
 #include <pvz2native/config.h>
 #include <pvz2native/dex/config_store.h>
 #include <pvz2native/host_assets.h>
@@ -83,7 +84,6 @@ static const char *kPauseBadgeTexts[6] = {
  * Font system (stb_truetype using RC_CFG_FONT 213)
  * ========================================================================= */
 static const int RC_CFG_FONT = 213;
-static const int RC_CREDITS_MUSIC = 318;
 
 static void *load_raw_from_rc(int rc_id, int *out_size) {
 #ifdef _WIN32
@@ -385,18 +385,47 @@ static bool hit(float bx, float by, float bw, float bh, float px, float py) {
 /* =========================================================================
  * Native Credits Music ("Zombie Time" Ogg Vorbis streaming player)
  * ========================================================================= */
-static SDL_AudioDeviceID g_music_dev = 0;
-static SDL_AudioSpec     g_music_spec{};
-static void             *g_music_ogg_buf = nullptr;
-static int               g_music_ogg_size = 0;
-static stb_vorbis       *g_music_vorbis = nullptr;
-static bool              g_music_playing = false;
-static bool              g_music_fading = false;
-static float             g_music_fade_gain = 1.0f;
-/* Master volume attenuation factor so Zombie Time matches native in-game Wwise loudness levels */
-static constexpr float   kCreditsMusicMasterGain = 0.45f;
-static std::atomic<int>  g_music_vol_pct{100};
-static std::atomic<bool> g_music_active_flag{false};
+static SDL_AudioDeviceID       g_music_dev = 0;
+static SDL_AudioSpec           g_music_spec{};
+static std::vector<uint8_t>    g_music_ogg_data;
+static stb_vorbis             *g_music_vorbis = nullptr;
+static bool                    g_music_playing = false;
+static bool                    g_music_fading = false;
+static float                   g_music_fade_gain = 1.0f;
+/* Master volume attenuation factor so credits music matches native in-game Wwise loudness levels */
+static constexpr float         kCreditsMusicMasterGain = 0.45f;
+static std::atomic<int>        g_music_vol_pct{100};
+static std::atomic<bool>       g_music_active_flag{false};
+static std::atomic<bool>       g_music_track_ended{false};
+static int                     g_music_track_index = -1;
+static bool                    g_music_loop_current = false;
+static bool                    g_music_joust_mode = false;
+
+struct CreditsTrack {
+    const char *label;
+    const char *wem_452;
+    const char *wem_661;
+    double fallback_dur;
+};
+
+/* These are lowkey my favorite songs in the game and I thought it would be cool to play them in the credits.
+ * Each entry maps both 4.5.2 and 6.6.1 OBB StreamingWave WEM paths (with a duration fallback)
+ * and cycles sequentially on track end via credits_update_frame(). */
+static constexpr CreditsTrack kCreditsPlaylist[] = {
+    {"Zombie Time", "STREAMINGWAVES\\1050713372.WEM", "STREAMINGWAVES\\242549548.WEM", 179.89},
+    {"Modern Day - Graze the Roof", "STREAMINGWAVES\\546736258.WEM", "STREAMINGWAVES\\546736258.WEM", 97.4},
+    {"Modern Day - Final Wave", "STREAMINGWAVES\\1060982579.WEM", "STREAMINGWAVES\\585284582.WEM", 60.7},
+    {"Big Wave Beach - Final Wave", "STREAMINGWAVES\\625089119.WEM", "STREAMINGWAVES\\615451935.WEM", 59.3},
+};
+static constexpr int kCreditsPlaylistCount = (int)(sizeof(kCreditsPlaylist) / sizeof(kCreditsPlaylist[0]));
+
+/* 6.6.1 Battlez dashboard music: PvZ Heroes Event Intro (3.33s) -> Loop (92.16s). */
+static constexpr CreditsTrack kJoustHeroesTracks[] = {
+    {"PvZ Heroes Event Intro", nullptr, "STREAMINGWAVES\\1071553542.WEM", 0.0},
+    {"PvZ Heroes Event Loop",  nullptr, "STREAMINGWAVES\\20543328.WEM",   92.16},
+};
+static constexpr int kJoustIntroTrackIdx = 100;
+static constexpr int kJoustLoopTrackIdx  = 101;
 
 static int sample_music_volume_pct() {
     std::int64_t muted = 0;
@@ -423,16 +452,23 @@ static void SDLCALL credits_music_audio_cb(void *, Uint8 *stream, int len) {
         const int got = stb_vorbis_get_samples_short_interleaved(
             g_music_vorbis, 2, out + frames_written * 2, (frames_needed - frames_written) * 2);
         if (got <= 0) {
-            if (g_music_fading) break;
-            stb_vorbis_seek_start(g_music_vorbis);
-            const int retry = stb_vorbis_get_samples_short_interleaved(
-                g_music_vorbis, 2, out + frames_written * 2, (frames_needed - frames_written) * 2);
-            if (retry <= 0) {
-                g_music_playing = false;
-                g_music_active_flag.store(false, std::memory_order_relaxed);
-                break;
+            if (g_music_loop_current && !g_music_fading) {
+                stb_vorbis_seek_start(g_music_vorbis);
+                const int retry = stb_vorbis_get_samples_short_interleaved(
+                    g_music_vorbis, 2, out + frames_written * 2, (frames_needed - frames_written) * 2);
+                if (retry > 0) {
+                    frames_written += retry;
+                    continue;
+                }
             }
-            frames_written += retry;
+            const bool was_fading = g_music_fading;
+            g_music_playing = false;
+            g_music_fading = false;
+            g_music_active_flag.store(false, std::memory_order_relaxed);
+            if (!was_fading) {
+                g_music_track_ended.store(true, std::memory_order_release);
+            }
+            break;
         } else {
             frames_written += got;
         }
@@ -554,64 +590,121 @@ int credits_is_modern34_won(void) {
     return g_modern34_won ? 1 : 0;
 }
 
-void credits_update_frame(void) {
-    if (g_music_active_flag.load(std::memory_order_relaxed)) {
-        g_music_vol_pct.store(sample_music_volume_pct(), std::memory_order_relaxed);
-    }
-}
+static bool start_obb_track(int track_id, const CreditsTrack &tr, bool loop_track) {
+    const pvz2_config_t *cfg = pvz2_config();
+    const char *obb = (cfg && cfg->obb_path[0]) ? cfg->obb_path : nullptr;
 
-void credits_music_start(void) {
-    g_music_vol_pct.store(sample_music_volume_pct(), std::memory_order_relaxed);
-
-    if (!g_music_ogg_buf || g_music_ogg_size <= 0) {
-        g_music_ogg_buf = load_raw_from_rc(RC_CREDITS_MUSIC, &g_music_ogg_size);
-        if (!g_music_ogg_buf || g_music_ogg_size <= 0) {
-            pvz2_log("[credits] Failed to load zombie_time.ogg asset (rc=%d)", RC_CREDITS_MUSIC);
-            return;
+    if (g_music_track_index != track_id || g_music_ogg_data.empty() || !g_music_vorbis) {
+        std::vector<uint8_t> next_ogg;
+        const char *cands[2] = {tr.wem_452, tr.wem_661};
+        if (!pvz2native::audio::load_obb_wem_as_ogg(obb, cands, 2, tr.fallback_dur, next_ogg) || next_ogg.empty()) {
+            pvz2_log("[audio] Failed to load '%s' from OBB ('%s')", tr.label, obb ? obb : "");
+            return false;
         }
-    }
-
-    if (!g_music_dev) {
-        if (SDL_WasInit(SDL_INIT_AUDIO) == 0 && SDL_InitSubSystem(SDL_INIT_AUDIO) < 0) {
-            pvz2_log("[credits] SDL_InitSubSystem(SDL_INIT_AUDIO) failed: %s", SDL_GetError());
-            return;
+        int vorbis_err = 0;
+        stb_vorbis *next_v = stb_vorbis_open_memory(next_ogg.data(), (int)next_ogg.size(), &vorbis_err, nullptr);
+        if (!next_v) {
+            pvz2_log("[audio] stb_vorbis_open_memory failed for '%s' (err=%d)", tr.label, vorbis_err);
+            return false;
         }
-        SDL_AudioSpec want{};
-        want.freq     = 44100;
-        want.format   = AUDIO_S16SYS;
-        want.channels = 2;
-        want.samples  = 2048;
-        want.callback = credits_music_audio_cb;
-        want.userdata = nullptr;
-        g_music_dev = SDL_OpenAudioDevice(nullptr, 0, &want, &g_music_spec, 0);
+
+        const stb_vorbis_info vinfo = stb_vorbis_get_info(next_v);
+        const int target_freq = (vinfo.sample_rate > 0) ? (int)vinfo.sample_rate : 44100;
+
+        if (g_music_dev && g_music_spec.freq != target_freq) {
+            SDL_PauseAudioDevice(g_music_dev, 1);
+            SDL_CloseAudioDevice(g_music_dev);
+            g_music_dev = 0;
+        }
+        if (g_music_dev) SDL_LockAudioDevice(g_music_dev);
+        if (g_music_vorbis) stb_vorbis_close(g_music_vorbis);
+        g_music_ogg_data = std::move(next_ogg);
+        /* Re-open on the moved vector's data pointer (stb_vorbis holds the raw pointer). */
+        stb_vorbis_close(next_v);
+        g_music_vorbis = stb_vorbis_open_memory(g_music_ogg_data.data(), (int)g_music_ogg_data.size(), &vorbis_err, nullptr);
+        g_music_track_index = g_music_vorbis ? track_id : -1;
+        if (g_music_dev) SDL_UnlockAudioDevice(g_music_dev);
+        if (!g_music_vorbis) return false;
+
         if (!g_music_dev) {
-            pvz2_log("[credits] SDL_OpenAudioDevice failed: %s", SDL_GetError());
-            return;
+            if (SDL_WasInit(SDL_INIT_AUDIO) == 0 && SDL_InitSubSystem(SDL_INIT_AUDIO) < 0) {
+                pvz2_log("[audio] SDL_InitSubSystem(SDL_INIT_AUDIO) failed: %s", SDL_GetError());
+                return false;
+            }
+            SDL_AudioSpec want{};
+            want.freq     = target_freq;
+            want.format   = AUDIO_S16SYS;
+            want.channels = 2;
+            want.samples  = 2048;
+            want.callback = credits_music_audio_cb;
+            want.userdata = nullptr;
+            g_music_dev = SDL_OpenAudioDevice(nullptr, 0, &want, &g_music_spec, 0);
+            if (!g_music_dev) {
+                pvz2_log("[audio] SDL_OpenAudioDevice failed: %s", SDL_GetError());
+                return false;
+            }
         }
     }
 
     SDL_LockAudioDevice(g_music_dev);
-    if (g_music_vorbis) {
-        stb_vorbis_seek_start(g_music_vorbis);
-    } else {
-        int vorbis_err = 0;
-        g_music_vorbis = stb_vorbis_open_memory(
-            static_cast<const unsigned char *>(g_music_ogg_buf), g_music_ogg_size, &vorbis_err, nullptr);
-        if (!g_music_vorbis) {
-            SDL_UnlockAudioDevice(g_music_dev);
-            pvz2_log("[credits] stb_vorbis_open_memory failed (err=%d)", vorbis_err);
-            return;
-        }
-    }
-    g_music_fade_gain = 1.0f;
-    g_music_fading    = false;
-    g_music_playing   = true;
+    stb_vorbis_seek_start(g_music_vorbis);
+    g_music_fade_gain    = 1.0f;
+    g_music_fading       = false;
+    g_music_loop_current = loop_track;
+    g_music_playing      = true;
+    g_music_track_ended.store(false, std::memory_order_relaxed);
     g_music_active_flag.store(true, std::memory_order_relaxed);
     SDL_UnlockAudioDevice(g_music_dev);
 
     SDL_PauseAudioDevice(g_music_dev, 0);
-    pvz2_log("[credits] Playing 'Zombie Time' credits theme (vol=%d%%, %d bytes)",
-             g_music_vol_pct.load(std::memory_order_relaxed), g_music_ogg_size);
+    pvz2_log("[audio] Playing '%s' from OBB (%d Hz, vol=%d%%, %u bytes, loop=%d)",
+             tr.label, g_music_spec.freq, g_music_vol_pct.load(std::memory_order_relaxed),
+             (unsigned)g_music_ogg_data.size(), loop_track ? 1 : 0);
+    return true;
+}
+
+static bool start_credits_track(int track_idx) {
+    if (track_idx < 0 || track_idx >= kCreditsPlaylistCount) return false;
+    return start_obb_track(track_idx, kCreditsPlaylist[track_idx], false);
+}
+
+void credits_update_frame(void) {
+    if (g_music_active_flag.load(std::memory_order_relaxed)) {
+        g_music_vol_pct.store(sample_music_volume_pct(), std::memory_order_relaxed);
+    }
+    if (g_music_track_ended.exchange(false, std::memory_order_acq_rel)) {
+        if (g_music_joust_mode) {
+            if (g_music_track_index == kJoustIntroTrackIdx) {
+                start_obb_track(kJoustLoopTrackIdx, kJoustHeroesTracks[1], true);
+            }
+        } else if (g_music_track_index >= 0 && g_music_track_index < kCreditsPlaylistCount) {
+            const int next_idx = (g_music_track_index + 1) % kCreditsPlaylistCount;
+            start_credits_track(next_idx);
+        }
+    }
+}
+
+void credits_music_start(void) {
+    g_music_joust_mode = false;
+    g_music_vol_pct.store(sample_music_volume_pct(), std::memory_order_relaxed);
+    g_music_track_ended.store(false, std::memory_order_relaxed);
+    start_credits_track(0);
+}
+
+int joust_music_start(void) {
+    g_music_joust_mode = true;
+    g_music_vol_pct.store(sample_music_volume_pct(), std::memory_order_relaxed);
+    g_music_track_ended.store(false, std::memory_order_relaxed);
+    if (start_obb_track(kJoustIntroTrackIdx, kJoustHeroesTracks[0], false)) return 1;
+    if (start_obb_track(kJoustLoopTrackIdx, kJoustHeroesTracks[1], true)) return 1;
+    g_music_joust_mode = false;
+    return 0;
+}
+
+void joust_music_fade_out(void) {
+    if (!g_music_joust_mode) return;
+    g_music_joust_mode = false;
+    credits_music_fade_out();
 }
 
 void credits_music_fade_out(void) {
@@ -629,6 +722,7 @@ void credits_music_stop(void) {
     g_music_playing   = false;
     g_music_fading    = false;
     g_music_fade_gain = 0.0f;
+    g_music_track_ended.store(false, std::memory_order_relaxed);
     g_music_active_flag.store(false, std::memory_order_relaxed);
     SDL_UnlockAudioDevice(g_music_dev);
     SDL_PauseAudioDevice(g_music_dev, 1);
@@ -644,11 +738,10 @@ void credits_music_shutdown(void) {
         stb_vorbis_close(g_music_vorbis);
         g_music_vorbis = nullptr;
     }
-    if (g_music_ogg_buf) {
-        SDL_free(g_music_ogg_buf);
-        g_music_ogg_buf  = nullptr;
-        g_music_ogg_size = 0;
-    }
+    g_music_track_ended.store(false, std::memory_order_relaxed);
+    g_music_track_index = -1;
+    g_music_ogg_data.clear();
+    g_music_ogg_data.shrink_to_fit();
 }
 
 int credits_screen_handle_reward_button_event(const SDL_Event *e) {

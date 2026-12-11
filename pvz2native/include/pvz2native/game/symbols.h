@@ -296,6 +296,15 @@ struct GameSymbols {
          * at +0xac. The game saves this object on its own a little later. 0 = not known for this build. */
         std::uint32_t player_info_vtable;
         std::uint32_t player_info_vtable2;
+        /* 4.5.2 only: PlantNightshade::Init (0x61fa30) calls SetNumPetals before clearing +0x10
+         * (m_pfPetals), so uninitialized heap bytes make newly planted Nightshades show blue PF petals. */
+        std::uint32_t nightshade_init_fn;
+        /* 4.5.2 only: WorldMap Zomboss node unlock animation plays twice (early on map load, then again
+         * when the light beam arrives). SetupZombossNodeState calls vtable[+0x88] (PlayRevealAnim) instead
+         * of vtable[+0x8c] (SetUnlocked), and ActionUnlockNodesSequence only checks IsPlayingLabel("active")
+         * without the variant suffix ("active2" on Modern Day 32-34), skipping SetLocked() before the beam. */
+        std::uint32_t zomboss_node_init_reveal[2];
+        std::uint32_t unlock_seq_child_check;
     } patch;
 
     /* Optional offsets used by diagnostics/guest_probe to diagnose blank frames
