@@ -634,7 +634,22 @@ void start(DexCall &d) {
                                         : tx.url;
             const std::uint32_t thiz = d.thiz;
             const TxInfo t = tx;
-            std::thread([thiz, t, target]() {
+            const bool cacheable = to_nas || target.find("/menu_carousel") != std::string::npos;
+            std::thread([thiz, t, target, cacheable]() {
+                std::string cache_path;
+                if (cacheable) {
+                    std::string key;
+                    const auto scheme = target.find("://");
+                    const std::size_t start = (scheme != std::string::npos) ? target.find('/', scheme + 3) : 0;
+                    const std::string raw = (start != std::string::npos) ? target.substr(start) : target;
+                    key.reserve(raw.size());
+                    for (unsigned char ch : raw) {
+                        if (std::isalnum(ch) || ch == '.' || ch == '-' || ch == '_') key.push_back((char)ch);
+                        else key.push_back('_');
+                    }
+                    if (key.size() > 140) key = key.substr(key.size() - 140);
+                    cache_path = userdata_path("draper_cache/" + key);
+                }
                 std::string out;
                 int status = nas_forward(t.method.empty() ? "GET" : t.method, target, t.body, out);
                 pvz2_log("[draper] %s %s -> %s: HTTP %d (%zu bytes)", t.method.empty() ? "GET" : t.method.c_str(),
@@ -642,7 +657,30 @@ void start(DexCall &d) {
                 if (!t.body.empty()) pvz2_log("[draper]   request body: %.800s", t.body.c_str());
                 if (status > 0 && out.size() < 4096 && (out.empty() || out[0] == '{' || out[0] == '['))
                     pvz2_log("[draper]   response: %s", out.c_str());
-                if (status < 200 || status >= 300) status = 0; /* -> HttpTransactionError, as before */
+                if (status >= 200 && status < 300) {
+                    if (!cache_path.empty() && !out.empty()) {
+                        std::error_code ec;
+                        std::filesystem::create_directories(userdata_path("draper_cache"), ec);
+                        std::ofstream f(cache_path, std::ios::binary | std::ios::trunc);
+                        if (f) f.write(out.data(), (std::streamsize)out.size());
+                    }
+                } else {
+                    bool served_cache = false;
+                    if (!cache_path.empty()) {
+                        std::ifstream f(cache_path, std::ios::binary);
+                        if (f) {
+                            std::string cached((std::istreambuf_iterator<char>(f)), {});
+                            if (!cached.empty()) {
+                                out = std::move(cached);
+                                status = 200;
+                                served_cache = true;
+                                pvz2_log("[draper] server unreachable, serving cached %s (%zu bytes)",
+                                         cache_path.c_str(), out.size());
+                            }
+                        }
+                    }
+                    if (!served_cache) status = 0; /* -> HttpTransactionError, as before */
+                }
                 /* The carousel downloader reads the picture's type from the response header. */
                 const char *type = "";
                 if (out.size() > 8 && (unsigned char)out[0] == 0x89 && out.compare(1, 3, "PNG") == 0) type = "image/png";

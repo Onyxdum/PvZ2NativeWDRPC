@@ -40,6 +40,7 @@
 #include <pvz2native/cloud_save.h>
 #include <pvz2native/social_invite.h>
 #include <pvz2native/friends_screen.h>
+#include <pvz2native/game/sandbox.h>
 #include <pvz2native/game/symbols.h>
 #include <pvz2native/log.h>
 
@@ -231,43 +232,52 @@ struct PresStrings {
     const char *travel_log;
     const char *viewing_quests;
     const char *watching_credits;
+    const char *sandbox_title;
+    const char *sandbox_playing;
+    const char *sandbox_editing;
 };
 
 static const PresStrings kPresEN = {
     "presence_rules_en.txt", "In Main Menu", "Level Completed", "Collecting reward",
     "Phase", "Choosing seeds", "Paused",
     "On World Map", "In Almanac", "In Shop", "Zen Garden", "Travel Log",
-    "Viewing quests", "Watching credits"
+    "Viewing quests", "Watching credits",
+    "Sandbox Mode", "Playing custom level", "Configuring Sandbox"
 };
 static const PresStrings kPresES = {
     "presence_rules_es.txt", "En el menú principal", "Nivel completado", "Recogiendo recompensa",
     "Fase", "Eligiendo plantas", "En pausa",
     "En el mapa", "En el Almanaque", "En la Tienda", "Jardín Zen", "Tronco de Viaje",
-    "Viendo misiones", "Viendo los créditos"
+    "Viendo misiones", "Viendo los créditos",
+    "Modo Sandbox", "Jugando nivel personalizado", "Configurando Sandbox"
 };
 static const PresStrings kPresFR = {
     "presence_rules_fr.txt", "Dans le menu principal", "Niveau terminé", "Récupération de la récompense",
     "Phase", "Choix des plantes", "En pause",
     "Sur la carte", "Dans l'Almanach", "Dans la Boutique", "Jardin zen", "Carnet de voyage",
-    "Consulte les quêtes", "Regarde les crédits"
+    "Consulte les quêtes", "Regarde les crédits",
+    "Mode Sandbox", "Joue un niveau personnalisé", "Configuration du Sandbox"
 };
 static const PresStrings kPresDE = {
     "presence_rules_de.txt", "Im Hauptmenü", "Level abgeschlossen", "Belohnung einsammeln",
     "Phase", "Pflanzenauswahl", "Pausiert",
     "Auf der Weltkarte", "Im Lexikon", "Im Laden", "Zen-Garten", "Reiseklotz",
-    "Sieht Quests an", "Sieht den Abspann"
+    "Sieht Quests an", "Sieht den Abspann",
+    "Sandbox-Modus", "Spielt eigenes Level", "Konfiguriert Sandbox"
 };
 static const PresStrings kPresPT = {
     "presence_rules_pt.txt", "No menu principal", "Nível concluído", "Coletando recompensa",
     "Fase", "Escolhendo plantas", "Em pausa",
     "No mapa", "No Almanaque", "Na Loja", "Jardim Zen", "Diário de Viagem",
-    "Vendo missões", "Vendo os créditos"
+    "Vendo missões", "Vendo os créditos",
+    "Modo Sandbox", "Jogando nível personalizado", "Configurando Sandbox"
 };
 static const PresStrings kPresIT = {
     "presence_rules_it.txt", "Nel menu principale", "Livello completato", "Riscossione ricompensa",
     "Fase", "Scelta delle piante", "In pausa",
     "Sulla mappa", "Nell'Almanacco", "Nel Negozio", "Giardino zen", "Diario di viaggio",
-    "Guardando le missioni", "Guardando i crediti"
+    "Guardando le missioni", "Guardando i crediti",
+    "Modalità Sandbox", "Gioca un livello personalizzato", "Configurazione Sandbox"
 };
 
 const PresStrings *pres_str() {
@@ -1775,7 +1785,26 @@ void worker() {
             }
         }
 
-        resolve_activity_assets(desired, current_level, current_world, level_won);
+        const bool sb_active = (pvz2_sandbox_active() != 0);
+        const bool sb_open   = (pvz2_sandbox_ui_is_open() != 0);
+        if (sb_active) {
+            char sb_name[128] = {};
+            pvz2_sandbox_level_name(sb_name, (int)sizeof(sb_name));
+            desired.details = ps->sandbox_title;
+            desired.state = sb_name[0] ? std::string(sb_name) : std::string(ps->sandbox_playing);
+            if (is_paused && is_chooser) {
+                desired.state += std::string(" (") + ps->choosing_seeds + " - " + ps->paused + ")";
+            } else if (is_paused) {
+                desired.state += std::string(" (") + ps->paused + ")";
+            } else if (is_chooser) {
+                desired.state += std::string(" (") + ps->choosing_seeds + ")";
+            }
+        } else if (sb_open) {
+            desired.details = ps->sandbox_title;
+            desired.state = ps->sandbox_editing;
+        }
+
+        resolve_activity_assets(desired, sb_active ? std::string{} : current_level, current_world, level_won);
         {
             std::lock_guard<std::mutex> lk(g_loc_mtx);
             if (!current_world.empty()) g_loc_world = current_world;

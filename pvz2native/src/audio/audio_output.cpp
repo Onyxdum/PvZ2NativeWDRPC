@@ -8,6 +8,7 @@
  */
 
 #include <pvz2native/audio/audio_output.h>
+#include <pvz2native/config.h>
 #include <pvz2native/log.h>
 
 #include <SDL.h>
@@ -44,6 +45,7 @@ int g_channels = 0, g_rate = 0, g_bits = 0;
  * main-thread reader need no shared lock. */
 std::atomic<std::uint64_t> g_underruns{0};
 std::atomic<std::uint64_t> g_enqueue_fails{0};
+std::atomic<bool> g_window_focused{true};
 
 /* A runaway producer must not grow this without bound. The game keeps only a
  * handful of buffers in flight; far more than that means something is wrong. */
@@ -97,6 +99,9 @@ void SDLCALL audio_callback(void * /*user*/, Uint8 *stream, int len) {
      * return in time for the next block. */
     const bool produced = g_completed != completed_before;
     lk.unlock();
+    if (pvz2_audio_is_bg_muted()) {
+        std::memset(stream, 0, (std::size_t)len);
+    }
     if (produced) g_completion_cv.notify_one();
 }
 
@@ -254,3 +259,13 @@ void shutdown() {
 
 }  // namespace audio
 }  // namespace pvz2native
+
+extern "C" void pvz2_audio_set_window_focused(int focused) {
+    pvz2native::audio::g_window_focused.store(focused != 0, std::memory_order_relaxed);
+}
+
+extern "C" int pvz2_audio_is_bg_muted(void) {
+    const pvz2_config_t *cfg = pvz2_config();
+    if (!cfg || !cfg->mute_in_background) return 0;
+    return pvz2native::audio::g_window_focused.load(std::memory_order_relaxed) ? 0 : 1;
+}

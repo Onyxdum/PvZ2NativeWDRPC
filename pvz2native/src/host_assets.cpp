@@ -141,6 +141,8 @@ const RcAsset kRcAssets[] = {
     {316, "achievements/achievement_present_perfect.bmp"},
     {317, "config/achievement_unlock.wav"},
     {320, "config/btn_friends_hud.bmp"},
+    {321, "config/sandbox_bgm.ogg"},
+    {322, "config/sandbox_icon.png"},
     {350, "steam/Grid.png"},
     {351, "steam/Hero.png"},
     {352, "steam/Logo.png"},

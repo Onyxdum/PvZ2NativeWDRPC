@@ -126,6 +126,8 @@
 316 RCDATA "../assets/achievements/achievement_present_perfect.bmp"
 317 RCDATA "../assets/config/achievement_unlock.wav"
 320 RCDATA "../assets/config/btn_friends_hud.bmp"
+321 RCDATA "../assets/config/sandbox_bgm.ogg"
+322 RCDATA "../assets/config/sandbox_icon.png"
 
 /* Steam Grid Artwork (350-352) */
 350 RCDATA "../assets/steam/Grid.png"

@@ -235,6 +235,7 @@ struct Strings {
 	const char *diff_hard_plus_plus;
 	const char *diff_point_zero;
 	const char *diff_minigames; /* checkbox: difficulty modes also change minigame levels */
+	const char *mute_background;
 };
 
 static const Strings kStringsEN = {
@@ -273,7 +274,8 @@ static const Strings kStringsEN = {
 	"Difficulty", "Dynamic (Vanilla)", "Disabled (Level 0)",
 	"Hard + (Level 9)", "Hard ++ (70% More Zombies, No Mowers)",
 	"Point 0 (Hard ++ & Zombie Potions)",
-	"Difficulty in Minigames Too"
+	"Difficulty in Minigames Too",
+	"Mute Audio in Background"
 };
 static const Strings kStringsES = {
 	"Configuración",
@@ -311,7 +313,8 @@ static const Strings kStringsES = {
 	"Dificultad", "Dinámica (Vanilla)", "Desactivada (Nivel 0)",
 	"Difícil + (Nivel 9)", "Difícil ++ (+70% Zombies, Sin Podadoras)",
 	"Punto 0 (Difícil ++ y Pociones)",
-	"Dificultad también en minijuegos"
+	"Dificultad también en minijuegos",
+	"Silenciar en segundo plano"
 };
 static const Strings kStringsFR = {
 	"Configuration",
@@ -349,7 +352,8 @@ static const Strings kStringsFR = {
 	"Difficulté", "Dynamique (Original)", "Désactivée (Niveau 0)",
 	"Difficile + (Niveau 9)", "Difficile ++ (+70% Zombies, Sans Tondeuses)",
 	"Point 0 (Difficile ++ et Potions)",
-	"Difficulté aussi dans les mini-jeux"
+	"Difficulté aussi dans les mini-jeux",
+	"Couper le son en arrière-plan"
 };
 static const Strings kStringsDE = {
 	"Konfiguration",
@@ -387,7 +391,8 @@ static const Strings kStringsDE = {
 	"Schwierigkeit", "Dynamisch (Original)", "Deaktiviert (Stufe 0)",
 	"Schwer + (Stufe 9)", "Schwer ++ (+70% Zombies, Keine Rasenmäher)",
 	"Punkt 0 (Schwer ++ und Tränke)",
-	"Schwierigkeit auch in Minispielen"
+	"Schwierigkeit auch in Minispielen",
+	"Ton im Hintergrund stummschalten"
 };
 static const Strings kStringsPT = {
 	"Configurações",
@@ -425,7 +430,8 @@ static const Strings kStringsPT = {
 	"Dificuldade", "Dinâmica (Original)", "Desativada (Nível 0)",
 	"Difícil + (Nível 9)", "Difícil ++ (+70% Zumbis, Sem Cortadores)",
 	"Ponto 0 (Difícil ++ e Poções)",
-	"Dificuldade também em minijogos"
+	"Dificuldade também em minijogos",
+	"Silenciar em segundo plano"
 };
 static const Strings kStringsIT = {
 	"Configurazione",
@@ -463,7 +469,8 @@ static const Strings kStringsIT = {
 	"Difficoltà", "Dinamica (Originale)", "Disattivata (Livello 0)",
 	"Difficile + (Livello 9)", "Difficile ++ (+70% Zombie, Senza Tosaerba)",
 	"Punto 0 (Difficile ++ e Pozioni)",
-	"Difficoltà anche nei minigiochi"
+	"Difficoltà anche nei minigiochi",
+	"Disattiva audio in background"
 };
 
 static const Strings *get_strings(const char *locale) {
@@ -1429,6 +1436,7 @@ struct EditConfig {
 	int  rewrite_cdn  = 0;
 	int  battlez_live = 1;
 	int  lock_cursor  = 0;
+	int  mute_in_background = 0;
 	char difficulty[32] = "auto";
 	int  difficulty_minigames = 0;
 
@@ -1450,6 +1458,7 @@ struct EditConfig {
 		rewrite_cdn  = c->rewrite_cdn;
 		battlez_live = pvz2_config_get_battlez_live();
 		lock_cursor  = c->lock_cursor;
+		mute_in_background = c->mute_in_background;
 	}
 
 	bool differs_from_live() const {
@@ -1467,7 +1476,8 @@ struct EditConfig {
 			   achievement_notifications != c->achievement_notifications ||
 			   use_cdn != c->use_cdn ||
 			   rewrite_cdn != c->rewrite_cdn ||
-			   lock_cursor != c->lock_cursor;
+			   lock_cursor != c->lock_cursor ||
+			   mute_in_background != c->mute_in_background;
 	}
 };
 
@@ -2181,6 +2191,7 @@ static std::vector<Item> build_items(Screen screen, const Strings *str) {
                          g_edit.achievement_notifications != 0, ""});
         items.push_back({str->iap, false, false, g_edit.emulate_iap != 0, ""});
         items.push_back({str->lock_cursor, false, false, g_edit.lock_cursor != 0, ""});
+        items.push_back({str->mute_background, false, false, g_edit.mute_in_background != 0, ""});
         items.push_back({str->cloud_save, true, false, false, ""});
         items.push_back({vtxt(VT_ROW, g_edit.locale), true, false, false,
                          pvz2_version_active()[0] ? pvz2_version_active() : "-"});
@@ -2579,6 +2590,8 @@ static void write_overlay_settings_to_ini(void) {
 	set_key("runtime", "rewrite_cdn", tmp);
 	SDL_snprintf(tmp, sizeof(tmp), "%d", g_edit.lock_cursor);
 	set_key("video", "lock_cursor", tmp);
+	SDL_snprintf(tmp, sizeof(tmp), "%d", g_edit.mute_in_background);
+	set_key("game", "mute_in_background", tmp);
 
 	FILE *f = fopen(ini_path, "wb");
 	if (f) {
@@ -2656,6 +2669,7 @@ static void apply_settings_and_close(void) {
 
 	g_open = false;
 	pvz2_config_set_lock_cursor(g_edit.lock_cursor);
+	pvz2_config_set_mute_in_background(g_edit.mute_in_background);
 	pvz2_host_update_cursor_lock();
 }
 
@@ -3583,7 +3597,7 @@ static void draw_panel_content(Screen screen, float dx,
                 icon_margin = sc(kSliderFromRight, s);
             } else if (items[i].is_arrow) {
                 icon_w = sc((float)g_tex_arrow_up.w, s);
-                if (screen == Screen::Main && (int)i == 15 && g_tex_exit_up.id)
+                if (screen == Screen::Main && (int)i == 16 && g_tex_exit_up.id)
                     icon_w = sc((float)g_tex_exit_up.w, s);
             } else if (items[i].is_edit) {
                 icon_w = sc((float)g_tex_edit_up.w, s);
@@ -3617,7 +3631,7 @@ static void draw_panel_content(Screen screen, float dx,
         if (items[i].is_slider) {
             draw_item_slider(item_x, iy, item_w, item_h, s, items[i].slider_t);
         } else if (items[i].is_arrow) {
-            bool is_exit_row = (screen == Screen::Main && (int)i == 15 && g_tex_exit_up.id && g_tex_exit_down.id);
+            bool is_exit_row = (screen == Screen::Main && (int)i == 16 && g_tex_exit_up.id && g_tex_exit_down.id);
             Tex &at = is_exit_row
                 ? (((int)i == g_arrow_pressed_idx) ? g_tex_exit_down : g_tex_exit_up)
                 : (((int)i == g_arrow_pressed_idx) ? g_tex_arrow_down : g_tex_arrow_up);
@@ -4030,9 +4044,10 @@ static void handle_event(const SDL_Event *e) {
 		ritems.push_back({false,false,false,g_edit.achievement_notifications!=0,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 10 */
 		ritems.push_back({false,false,false,g_edit.emulate_iap!=0,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 11 */
 		ritems.push_back({false,false,false,g_edit.lock_cursor!=0,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 12 */
-		ritems.push_back({true, false,false,false,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 13 cloud save */
-		ritems.push_back({true, false,false,false,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 14 game version */
-		ritems.push_back({true, false,false,false,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 15 exit */
+		ritems.push_back({false,false,false,g_edit.mute_in_background!=0,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 13 */
+		ritems.push_back({true, false,false,false,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 14 cloud save */
+		ritems.push_back({true, false,false,false,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 15 game version */
+		ritems.push_back({true, false,false,false,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 16 exit */
 	} else if (g_screen == Screen::VersionPick) {
 		for (int k = 0; k < pvz2_version_count() + (version_can_add() ? 1 : 0); ++k) /* versions + "add another" */
 			ritems.push_back({true, false,false,false,-1,0,0,0,0,nullptr,nullptr,nullptr});
@@ -4479,7 +4494,7 @@ static void handle_event(const SDL_Event *e) {
 					return;
 				}
 				if (g_screen == Screen::Main) {
-					if (i == 14) {
+					if (i == 15) {
 						/* Game version: restart into the version picker. */
 						if (pvz2_version_count() > 0) {
 							play_sound(g_snd_confirm);
@@ -4490,7 +4505,7 @@ static void handle_event(const SDL_Event *e) {
 						play_sound(g_snd_next);
 						return;
 					}
-					if (i == 15) {
+					if (i == 16) {
 						/* Exit: no menu click SFX — dialog open plays exit_click. */
 						show_quit_confirm();
 					} else if (i == 9) {
@@ -4508,7 +4523,7 @@ static void handle_event(const SDL_Event *e) {
 						else if (i == 6) to = Screen::Bindings;
 						else if (i == 7) to = Screen::GamepadBinds;
 						else if (i == 8) to = Screen::Events;
-						else if (i == 13) {
+						else if (i == 14) {
 							g_opened_directly_to_cloud = false;
 							pvz2_cloud_init();
 							g_cloud_status[0] = '\0';
@@ -4620,6 +4635,10 @@ static void handle_event(const SDL_Event *e) {
 						write_overlay_settings_to_ini();
 						pvz2_config_set_lock_cursor(g_edit.lock_cursor);
 						pvz2_host_update_cursor_lock();
+					} else if (i == 13) {
+						g_edit.mute_in_background = !g_edit.mute_in_background;
+						write_overlay_settings_to_ini();
+						pvz2_config_set_mute_in_background(g_edit.mute_in_background);
 					}
 				} else if (g_screen == Screen::Difficulty) {
 					static const char *s_diff_modes[] = {

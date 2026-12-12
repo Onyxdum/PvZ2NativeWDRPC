@@ -252,6 +252,10 @@ const Setting kSettings[] = {
      "Show the achievement unlock popup and sound. Achievements are still saved\n"
      "when this is off; only the toast is suppressed. Default on.",
      nullptr, "1"},
+    {"game", "mute_in_background", nullptr, Kind::kBool,
+     offsetof(pvz2_config_t, mute_in_background), 0,
+     "Silence game audio while the window is unfocused or minimized. Default off.",
+     nullptr, "0"},
     {"game", "difficulty", nullptr, Kind::kLower,
      offsetof(pvz2_config_t, difficulty), sizeof(g_config.difficulty),
      "Game difficulty mode: auto, off, 1..8, hard_plus, hard_plus_plus, point_zero.\n"
@@ -2340,6 +2344,10 @@ extern "C" int pvz2_config_apply_overlay_settings(int fullscreen, int width, int
 
 extern "C" void pvz2_config_set_lock_cursor(int lock_cursor) {
     g_config.lock_cursor = lock_cursor ? 1 : 0;
+}
+
+extern "C" void pvz2_config_set_mute_in_background(int mute) {
+    g_config.mute_in_background = mute ? 1 : 0;
 }
 
 extern "C" void pvz2_config_set_paths_and_package(const char *so_path, const char *obb_path, const char *package_name, const char *version_str) {

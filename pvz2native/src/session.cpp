@@ -32,6 +32,7 @@
 #include <pvz2native/surface.h>
 #include <pvz2native/updater.h>
 #include <pvz2native/friends_screen.h>
+#include <pvz2native/game/sandbox.h>
 
 extern "C" {
 #include <pvz2native/elf32/elf32_loader.h>
@@ -186,15 +187,17 @@ extern "C" int pvz2_session_frame(pvz2_session_t *s) {
     }
     /* Battlez answers from the server, likewise between top-level guest calls. */
     dex::joust_deliver_pending(&s->img, &s->rt);
+    /* A sandbox level asked for from the map, likewise started between top-level guest calls. */
+    pvz2native::sandbox_tick(&s->img, &s->rt);
     /* Friends' gifts that arrived while playing go into the live coins and gems. */
     friends_tick_live_gifts(&s->img);
     /* Discord pictures that finished downloading go into the Battlez avatar atlas (GL thread). */
     pvz2native::joust_avatars::tick_gl();
     pvz2native::menu_banner::tick_gl();
+    pvz2native::feastivus_art::tick_gl();
 
     engine::draw_frame(&s->img, &s->rt, s->frames_run);
     ++s->frames_run;
-    pvz2native::feastivus_art::tick_gl();
     diag::after_frame(&s->img, &s->rt, s->frames_run);
 
     /* The lifecycle only ENQUEUES applicationDidBecomeActive; the handler that

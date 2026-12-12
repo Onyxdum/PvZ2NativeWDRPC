@@ -94,6 +94,9 @@ typedef struct pvz2_config {
      * recorded when off; only the popup/SFX are suppressed. Default on. */
     int achievement_notifications;
 
+    /* Silence all game audio while the window is unfocused or minimized. Default off. */
+    int mute_in_background;
+
     /* Device/app identity strings returned to the engine (used in saves,
      * receipts, and analytics). package_name must match the .obb configured in
      * [paths] obb or ResourceManager fails with "RSB Initialization failed".
@@ -298,6 +301,13 @@ void pvz2_host_update_cursor_lock(void);
 
 /* Update lock_cursor setting in runtime memory. Defined in config.cpp. */
 void pvz2_config_set_lock_cursor(int lock_cursor);
+
+/* Update mute_in_background setting in runtime memory. Defined in config.cpp. */
+void pvz2_config_set_mute_in_background(int mute);
+
+/* Window focus notification for background audio muting. Defined in audio_output.cpp. */
+void pvz2_audio_set_window_focused(int focused);
+int pvz2_audio_is_bg_muted(void);
 
 /* Updates [paths] so/obb, [game] package_name, and [game] product_version_string in memory and persists to config.ini. */
 void pvz2_config_set_paths_and_package(const char *so_path, const char *obb_path, const char *package_name, const char *version_str);

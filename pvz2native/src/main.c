@@ -32,6 +32,7 @@ extern void pvz2_joust_live_shutdown(void);
 #include <pvz2native/host_assets.h>
 #include <pvz2native/host_paths.h>
 #include <pvz2native/input/gamepad.h>
+#include <pvz2native/game/sandbox.h>
 #include <pvz2native/log.h>
 #include <pvz2native/save_dates.h>
 #include <pvz2native/steam_shortcut.h>
@@ -1527,7 +1528,7 @@ void pvz2_host_update_cursor_lock(void) {
         Uint32 flags = SDL_GetWindowFlags(g_window);
         int has_focus = (flags & SDL_WINDOW_INPUT_FOCUS) && !(flags & SDL_WINDOW_MINIMIZED);
         int overlay_open = config_screen_is_open() || achievements_screen_is_open() || credits_screen_is_open() ||
-                           friends_screen_is_open();
+                           friends_screen_is_open() || pvz2_sandbox_ui_is_open();
         if (has_focus && !overlay_open) {
             should_lock = 1;
         }
@@ -1652,6 +1653,12 @@ static void handle_sdl_event(const SDL_Event *e) {
                e->key.repeat == 0) {
         /* A Discord "Ask to Join" request (presence.cpp): F7 accepts, F8 declines. */
         pvz2_presence_answer_join(e->key.keysym.sym == SDLK_F7);
+    } else if (e->type == SDL_KEYDOWN && e->key.keysym.sym == SDLK_F9 && e->key.repeat == 0) {
+        if (pvz2_sandbox_ui_is_open()) {
+            pvz2_sandbox_ui_close();
+        } else {
+            pvz2_sandbox_ui_open();
+        }
     } else if (e->type == SDL_WINDOWEVENT) {
         if (e->window.event == SDL_WINDOWEVENT_SIZE_CHANGED ||
             e->window.event == SDL_WINDOWEVENT_RESIZED) {
@@ -1666,6 +1673,14 @@ static void handle_sdl_event(const SDL_Event *e) {
                    e->window.event == SDL_WINDOWEVENT_SHOWN ||
                    e->window.event == SDL_WINDOWEVENT_MINIMIZED ||
                    e->window.event == SDL_WINDOWEVENT_RESTORED) {
+            if (e->window.event == SDL_WINDOWEVENT_FOCUS_LOST ||
+                e->window.event == SDL_WINDOWEVENT_HIDDEN ||
+                e->window.event == SDL_WINDOWEVENT_MINIMIZED) {
+                pvz2_audio_set_window_focused(0);
+            } else if (e->window.event == SDL_WINDOWEVENT_FOCUS_GAINED ||
+                       e->window.event == SDL_WINDOWEVENT_RESTORED) {
+                pvz2_audio_set_window_focused(1);
+            }
             if (e->window.event == SDL_WINDOWEVENT_FOCUS_LOST ||
                 e->window.event == SDL_WINDOWEVENT_LEAVE ||
                 e->window.event == SDL_WINDOWEVENT_HIDDEN ||
@@ -1734,6 +1749,10 @@ static void host_pump(void) {
         }
         if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE &&
             event.key.repeat == 0) {
+            if (pvz2_sandbox_ui_is_open()) {
+                pvz2_sandbox_ui_close();
+                continue;
+            }
             if (friends_screen_is_open()) {
                 friends_screen_close();
                 continue;
@@ -1758,6 +1777,8 @@ static void host_pump(void) {
             continue;
         if (credits_screen_is_open()) {
             credits_screen_handle_event(&event);
+        } else if (pvz2_sandbox_ui_is_open()) {
+            pvz2_sandbox_ui_handle_event(&event, g_window);
         } else if (friends_screen_is_open()) {
             friends_screen_handle_event(&event);
         } else if (achievements_screen_is_open()) {
@@ -2231,6 +2252,10 @@ int main(int argc, char **argv) {
                 }
                 if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE &&
                     event.key.repeat == 0) {
+                    if (pvz2_sandbox_ui_is_open()) {
+                        pvz2_sandbox_ui_close();
+                        continue;
+                    }
                     if (friends_screen_is_open()) {
                         friends_screen_close();
                         continue;
@@ -2256,6 +2281,8 @@ int main(int argc, char **argv) {
                 /* Credits screen takes priority over everything when open. */
                 if (credits_screen_is_open()) {
                     credits_screen_handle_event(&event);
+                } else if (pvz2_sandbox_ui_is_open()) {
+                    pvz2_sandbox_ui_handle_event(&event, window);
                 } else if (friends_screen_is_open()) {
                     friends_screen_handle_event(&event);
                 } else if (achievements_screen_is_open()) {
@@ -2281,7 +2308,7 @@ int main(int argc, char **argv) {
                 pvz2_gamepad_tick(dt);
             }
             if (!config_screen_is_open() && !achievements_screen_is_open() && !credits_screen_is_open() &&
-                !friends_screen_is_open()) {
+                !friends_screen_is_open() && !pvz2_sandbox_ui_is_open()) {
                 process_mouse_wheel_scroll();
                 maybe_force_touch_recovery();
                 sync_text_input();
@@ -2322,7 +2349,7 @@ int main(int argc, char **argv) {
             pvz2_gamepad_draw(window);
             /* 6.6.1 top-left HUD Friends button (only visible when WorldMap / PlayModes bar is drawn) */
             if (!config_screen_is_open() && !achievements_screen_is_open() &&
-                !friends_screen_is_open() && !credits_screen_is_open()) {
+                !friends_screen_is_open() && !credits_screen_is_open() && !pvz2_sandbox_ui_is_open()) {
                 friends_screen_draw_hud_button(window);
             }
             /* Draw config screen overlay on top of the game frame (before swap) */
@@ -2331,6 +2358,8 @@ int main(int argc, char **argv) {
             achievements_draw(window);
             /* Friends list (the world map's envelope button); also starts its status worker */
             friends_screen_draw(window);
+            /* Sandbox mode setup overlay (F9 on World Map) */
+            if (pvz2_sandbox_ui_is_open()) pvz2_sandbox_ui_draw(window);
             /* Credits roll overlay on top of everything */
             if (credits_screen_is_open()) credits_screen_draw(window);
             /* Live Battlez start-sync waiting banner */
@@ -2352,6 +2381,7 @@ int main(int argc, char **argv) {
     pvz2_joust_live_shutdown();
     credits_screen_shutdown();
     friends_screen_shutdown();
+    pvz2_sandbox_ui_shutdown();
     achievements_shutdown();
     /* Cursor / UI audio must go before DestroyWindow + SDL_Quit (X11/Pulse). */
     pvz2_host_pre_sdl_quit();

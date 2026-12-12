@@ -24,6 +24,7 @@
 - **Modo mando** (al estilo de la versión de Xbox 360): selector de casillas en el jardín, botones en pantalla, vibración, selector de semillas, cinta transportadora, mapa del mundo y menú de ajustes. En cuanto mueves el ratón o tocas el teclado, vuelve a ratón y teclado automáticamente.
 - **Dificultades extra:** Hard+ (siempre en la dificultad más alta), Hard++ (sin podadoras y el triple de zombis) y Point Zero (el cuádruple de zombis y las pociones de Edad Oscura en todos los jardines). Por defecto no afectan a los minijuegos ni a Batallaz.
 - **Actualizador automático** en Windows y Linux: te avisa cuando sale una versión nueva, comprueba la descarga y, si algo sale mal, vuelve a dejarlo como estaba sin tocar tus partidas ni tus ajustes.
+- **Modo Sandbox y Sandbox Editor (`F9`):** crea y prueba tus propios niveles personalizados desde el mapa con un editor web local (oleadas y banderas sin límite, eventos especiales, tablero 9×5 interactivo, modificadores, plantas forzadas o bloqueadas y cinta transportadora).
 - **Extras de PC:** asistente en el primer arranque (le pasas el APK y el OBB y lo prepara todo), opción para añadirlo a Steam con portadas, menú de ajustes dentro del juego, logros, atajos de teclado y créditos finales.
 
 ### Controles del mando en nivel
@@ -72,6 +73,7 @@ Casi todo se puede cambiar desde los ajustes del juego (`Esc`). Lo avanzado est�
 - **Controller mode** (inspired by the Xbox 360 version): tile selector on the lawn, button prompts on screen, rumble, seed chooser, conveyor belts, world map, and settings menu. Move the mouse or press a key and it switches back automatically.
 - **Extra difficulties:** Hard+ (always max difficulty), Hard++ (no lawn mowers and triple zombies), and Point Zero (quadruple zombies plus Dark Ages potions on every lawn). Minigames and Battlez aren't affected by default.
 - **Auto-updater** on Windows and Linux: notifies you when a new version is out, verifies the download, and restores the previous files if anything goes wrong without touching your saves or settings.
+- **Sandbox mode & Sandbox Editor (`F9`):** build and playtest your own custom levels right from the map using the built-in local web editor (unlimited waves and flags, special events, interactive 9×5 lawn editor, modifiers, forced/blacklisted plants, and conveyor belt mode).
 - **PC extras:** first-launch setup wizard (pick your APK and OBB and it sets everything up), option to add the game to Steam with cover art, in-game settings, achievements, keyboard shortcuts, and ending credits.
 
 ### Controller in a level
@@ -154,6 +156,8 @@ On Linux the UI assets go in `assets/` next to the binary; on Windows they're em
 ## Créditos / Credits
 - **Fork author & maintainer:** [Onyxdum](https://github.com/Onyxdum)
 - **Based on:** [ea192000/PvZ2Native](https://github.com/ea192000/PvZ2Native) and [OptiJuegos/PvZ2Native](https://github.com/OptiJuegos/PvZ2Native)
+- **Sandbox Editor inspiration & level format reference:** [blazingzephyr/level-editor](https://github.com/blazingzephyr/level-editor)
+- **Sandbox Editor background music:** [Patrice Scott Jr.](https://www.youtube.com/@Patriice)
 - **Libraries:** [dynarmic](https://github.com/lioncash/dynarmic), [SDL](https://github.com/libsdl-org/SDL), zlib, glad, [stb](https://github.com/nothings/stb)
 
 ## Licencia / License

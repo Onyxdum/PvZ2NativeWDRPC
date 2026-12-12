@@ -474,7 +474,9 @@ static void SDLCALL credits_music_audio_cb(void *, Uint8 *stream, int len) {
         }
     }
 
-    const float base_gain = ((float)g_music_vol_pct.load(std::memory_order_relaxed) / 100.0f) * kCreditsMusicMasterGain;
+    const float base_gain = pvz2_audio_is_bg_muted()
+                                ? 0.0f
+                                : (((float)g_music_vol_pct.load(std::memory_order_relaxed) / 100.0f) * kCreditsMusicMasterGain);
     const float fade_step = (g_music_spec.freq > 0)
                             ? (1.0f / ((float)g_music_spec.freq * 0.85f))
                             : (1.0f / (44100.0f * 0.85f));
@@ -665,7 +667,11 @@ static bool start_obb_track(int track_id, const CreditsTrack &tr, bool loop_trac
 
 static bool start_credits_track(int track_idx) {
     if (track_idx < 0 || track_idx >= kCreditsPlaylistCount) return false;
-    return start_obb_track(track_idx, kCreditsPlaylist[track_idx], false);
+    for (int tries = 0; tries < kCreditsPlaylistCount; ++tries) {
+        const int idx = (track_idx + tries) % kCreditsPlaylistCount;
+        if (start_obb_track(idx, kCreditsPlaylist[idx], false)) return true;
+    }
+    return false;
 }
 
 void credits_update_frame(void) {

@@ -1,0 +1,56 @@
+#ifndef PVZ2NATIVE_GAME_SANDBOX_H
+#define PVZ2NATIVE_GAME_SANDBOX_H
+
+#include <SDL.h>
+
+/* Sandbox mode: a level the player configures (world, starting sun, mowers, mode, waves) or loads from
+ * an external PvZ2 .json file (e.g. exported by blazingzephyr/level-editor) and plays with no campaign
+ * progress at stake. The level is opened via the engine's own start-level function (start_level_* in
+ * symbols.cpp), and its RTON buffer is replaced in memory by the rton_open_memory_fn hook. */
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* From any thread: start the level `level_name` (e.g. "egypt2") on the next frame the world map shows. */
+void pvz2_sandbox_request(const char *level_name);
+
+/* Whether a sandbox level is currently running (set when started, cleared on return to the world map). */
+int pvz2_sandbox_active(void);
+
+/* Copies the active sandbox level's display name (if any) into `out`. Returns length written. */
+int pvz2_sandbox_level_name(char *out, int cap);
+
+/* Native Sandbox configuration overlay (toggled with F9 on the World Map). */
+void pvz2_sandbox_ui_open(void);
+void pvz2_sandbox_ui_close(void);
+int  pvz2_sandbox_ui_is_open(void);
+int  pvz2_sandbox_ui_handle_event(const SDL_Event *e, SDL_Window *window);
+void pvz2_sandbox_ui_draw(SDL_Window *window);
+void pvz2_sandbox_ui_shutdown(void);
+
+#ifdef __cplusplus
+}
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include <pvz2native/elf32/elf32_loader.h>
+#include <pvz2native/runtime/guest_runtime.h>
+
+namespace pvz2native {
+
+/* Main thread, between top-level guest calls (session.cpp): starts a requested sandbox level. */
+void sandbox_tick(pvz2_elf_image_t *img, GuestRuntime *rt);
+
+/* Converts a PvZ2 JSON level text into an RTON v1 binary buffer. Returns empty on error. */
+std::vector<std::uint8_t> sandbox_json_to_rton(const std::string &json, std::string *err_out = nullptr);
+
+/* Returns the current Sandbox level RTON to substitute in rton_open_memory_fn, or empty if none. */
+std::vector<std::uint8_t> sandbox_pending_level_rton();
+
+}  // namespace pvz2native
+#endif
+
+#endif /* PVZ2NATIVE_GAME_SANDBOX_H */

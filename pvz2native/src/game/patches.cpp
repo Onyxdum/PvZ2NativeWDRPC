@@ -2,6 +2,7 @@
 
 #include <pvz2native/game/patches.h>
 #include <pvz2native/game/level_mods.h>
+#include <pvz2native/game/sandbox.h>
 
 #include <pvz2native/config.h>
 #include <pvz2native/dependencies/dependency.h>
@@ -845,13 +846,30 @@ void game_apply_late_patches(pvz2_elf_image_t *img) {
                                                    : 0xe92d48f0u; /* push {r4-r7, fp, lr} */
         install_svc_at(img, sym().patch.rton_open_memory_fn, kRtonOpenPush, "rton.open_memory", [](GuestCall &call) {
             const std::uint32_t data = call.regs[1];
-            const std::uint32_t size = call.regs[2];
+            std::uint32_t size = call.regs[2];
             static const char kLevelClass[] = "LevelDefinition";
-            const auto *bytes = static_cast<const std::uint8_t *>(
+            const std::uint8_t *bytes = static_cast<const std::uint8_t *>(
                 size > 0 && size < (4u << 20) ? call.ptr(data, size) : nullptr);
             const bool is_level =
                 bytes != nullptr &&
                 std::search(bytes, bytes + size, kLevelClass, kLevelClass + sizeof(kLevelClass) - 1) != bytes + size;
+            bool sandbox_replaced = false;
+            if (is_level && pvz2_sandbox_active()) {
+                const std::vector<std::uint8_t> sb = sandbox_pending_level_rton();
+                if (!sb.empty()) {
+                    const std::uint32_t copy = call.rt->heap.alloc((std::uint32_t)sb.size(), call.lr());
+                    if (copy != 0) {
+                        const std::uint32_t orig_size = size;
+                        std::memcpy(call.ptr(copy, (std::uint32_t)sb.size()), sb.data(), sb.size());
+                        call.regs[1] = copy;
+                        call.regs[2] = (std::uint32_t)sb.size();
+                        bytes = static_cast<const std::uint8_t *>(call.ptr(copy, (std::uint32_t)sb.size()));
+                        size = (std::uint32_t)sb.size();
+                        sandbox_replaced = true;
+                        pvz2_log("[sandbox] replaced level buffer (%u -> %zu bytes)", orig_size, sb.size());
+                    }
+                }
+            }
             if (is_level) {
                 /* The level the game is about to play is the last one it read: remember whether it runs a
                  * conveyor belt (the controller's lawn mode lays its seed slots out differently). */
@@ -889,7 +907,7 @@ void game_apply_late_patches(pvz2_elf_image_t *img) {
                 mods.horde_multiplier = 3;
                 mods.no_mowers = true;
             }
-            if ((mods.potions || mods.horde_multiplier > 1 || mods.no_mowers) && is_level) {
+            if (!sandbox_replaced && (mods.potions || mods.horde_multiplier > 1 || mods.no_mowers) && is_level) {
                 const std::vector<std::uint8_t> level =
                     level_with_mods(std::vector<std::uint8_t>(bytes, bytes + size), mods);
                 const std::uint32_t copy =
