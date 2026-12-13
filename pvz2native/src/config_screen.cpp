@@ -26,6 +26,7 @@
 #include <pvz2native/presence.h>
 #include <pvz2native/version_select.h>
 #include <pvz2native/first_boot_wizard.h>
+#include <pvz2native/game/sandbox.h>
 
 #include <SDL.h>
 #include <glad/gl.h>
@@ -2137,6 +2138,16 @@ static void draw_toast(float win_w, float win_h) {
 	}
 }
 
+/* The Settings row that opens the Sandbox panel (also on F9). */
+static const char *sandbox_row_text(const char *locale) {
+	if (strncmp(locale, "es", 2) == 0) return "Modo Sandbox";
+	if (strncmp(locale, "fr", 2) == 0) return "Mode Sandbox";
+	if (strncmp(locale, "de", 2) == 0) return "Sandbox-Modus";
+	if (strncmp(locale, "pt", 2) == 0) return "Modo Sandbox";
+	if (strncmp(locale, "it", 2) == 0) return "Modalità Sandbox";
+	return "Sandbox Mode";
+}
+
 static std::vector<Item> build_items(Screen screen, const Strings *str) {
     std::vector<Item> items;
     if (screen == Screen::Main) {
@@ -2186,6 +2197,7 @@ static std::vector<Item> build_items(Screen screen, const Strings *str) {
         items.push_back({str->input_config, true, false, false, ""});
         items.push_back({str->gamepad_config, true, false, false, ""});
         items.push_back({str->events_config, true, false, false, ""});
+        items.push_back({sandbox_row_text(g_edit.locale), true, false, false, ""});
         items.push_back({str->view_achievements, true, false, false, ""});
         items.push_back({str->achievement_notify, false, false,
                          g_edit.achievement_notifications != 0, ""});
@@ -3597,7 +3609,7 @@ static void draw_panel_content(Screen screen, float dx,
                 icon_margin = sc(kSliderFromRight, s);
             } else if (items[i].is_arrow) {
                 icon_w = sc((float)g_tex_arrow_up.w, s);
-                if (screen == Screen::Main && (int)i == 16 && g_tex_exit_up.id)
+                if (screen == Screen::Main && (int)i == 17 && g_tex_exit_up.id)
                     icon_w = sc((float)g_tex_exit_up.w, s);
             } else if (items[i].is_edit) {
                 icon_w = sc((float)g_tex_edit_up.w, s);
@@ -3631,7 +3643,7 @@ static void draw_panel_content(Screen screen, float dx,
         if (items[i].is_slider) {
             draw_item_slider(item_x, iy, item_w, item_h, s, items[i].slider_t);
         } else if (items[i].is_arrow) {
-            bool is_exit_row = (screen == Screen::Main && (int)i == 16 && g_tex_exit_up.id && g_tex_exit_down.id);
+            bool is_exit_row = (screen == Screen::Main && (int)i == 17 && g_tex_exit_up.id && g_tex_exit_down.id);
             Tex &at = is_exit_row
                 ? (((int)i == g_arrow_pressed_idx) ? g_tex_exit_down : g_tex_exit_up)
                 : (((int)i == g_arrow_pressed_idx) ? g_tex_arrow_down : g_tex_arrow_up);
@@ -4029,7 +4041,8 @@ static void handle_event(const SDL_Event *e) {
 	std::vector<RItem> ritems;
 	if (g_screen == Screen::Main) {
 		/* 0=display 1=res 2=fps 3=lang 4=currency 5=difficulty 6=input 7=gamepad
-		 * 8=events 9=achievements 10=achievement_notify 11=iap 12=lock_cursor 13=cloud 14=game version 15=exit
+		 * 8=events 9=sandbox 10=achievements 11=achievement_notify 12=iap 13=lock_cursor 14=mute in background
+		 * 15=cloud 16=game version 17=exit
 		 * (Credits is reached from the game's own settings) */
 		ritems.push_back({true, false,false,false,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 0 display */
 		ritems.push_back({true, false,false,false,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 1 res */
@@ -4040,14 +4053,15 @@ static void handle_event(const SDL_Event *e) {
 		ritems.push_back({true, false,false,false,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 6 input */
 		ritems.push_back({true, false,false,false,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 7 gamepad */
 		ritems.push_back({true, false,false,false,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 8 events */
-		ritems.push_back({true, false,false,false,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 9 achievements */
-		ritems.push_back({false,false,false,g_edit.achievement_notifications!=0,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 10 */
-		ritems.push_back({false,false,false,g_edit.emulate_iap!=0,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 11 */
-		ritems.push_back({false,false,false,g_edit.lock_cursor!=0,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 12 */
-		ritems.push_back({false,false,false,g_edit.mute_in_background!=0,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 13 */
-		ritems.push_back({true, false,false,false,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 14 cloud save */
-		ritems.push_back({true, false,false,false,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 15 game version */
-		ritems.push_back({true, false,false,false,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 16 exit */
+		ritems.push_back({true, false,false,false,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 9 sandbox */
+		ritems.push_back({true, false,false,false,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 10 achievements */
+		ritems.push_back({false,false,false,g_edit.achievement_notifications!=0,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 11 */
+		ritems.push_back({false,false,false,g_edit.emulate_iap!=0,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 12 */
+		ritems.push_back({false,false,false,g_edit.lock_cursor!=0,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 13 */
+		ritems.push_back({false,false,false,g_edit.mute_in_background!=0,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 14 */
+		ritems.push_back({true, false,false,false,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 15 cloud save */
+		ritems.push_back({true, false,false,false,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 16 game version */
+		ritems.push_back({true, false,false,false,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* 17 exit */
 	} else if (g_screen == Screen::VersionPick) {
 		for (int k = 0; k < pvz2_version_count() + (version_can_add() ? 1 : 0); ++k) /* versions + "add another" */
 			ritems.push_back({true, false,false,false,-1,0,0,0,0,nullptr,nullptr,nullptr});
@@ -4494,7 +4508,7 @@ static void handle_event(const SDL_Event *e) {
 					return;
 				}
 				if (g_screen == Screen::Main) {
-					if (i == 15) {
+					if (i == 16) {
 						/* Game version: restart into the version picker. */
 						if (pvz2_version_count() > 0) {
 							play_sound(g_snd_confirm);
@@ -4505,10 +4519,22 @@ static void handle_event(const SDL_Event *e) {
 						play_sound(g_snd_next);
 						return;
 					}
-					if (i == 16) {
+					if (i == 9) {
+						/* Sandbox: leave the settings as the X would, then show its panel. */
+						play_sound(g_snd_next);
+						if (g_edit.differs_from_live()) {
+							apply_settings_and_close();
+						} else {
+							g_open = false;
+							pvz2_host_update_cursor_lock();
+						}
+						pvz2_sandbox_ui_open();
+						return;
+					}
+					if (i == 17) {
 						/* Exit: no menu click SFX — dialog open plays exit_click. */
 						show_quit_confirm();
-					} else if (i == 9) {
+					} else if (i == 10) {
 						/* View Achievements — open SFX is exit_click (same as quit). */
 						achievements_screen_request_open();
 					} else {
@@ -4523,7 +4549,7 @@ static void handle_event(const SDL_Event *e) {
 						else if (i == 6) to = Screen::Bindings;
 						else if (i == 7) to = Screen::GamepadBinds;
 						else if (i == 8) to = Screen::Events;
-						else if (i == 14) {
+						else if (i == 15) {
 							g_opened_directly_to_cloud = false;
 							pvz2_cloud_init();
 							g_cloud_status[0] = '\0';
@@ -4610,7 +4636,7 @@ static void handle_event(const SDL_Event *e) {
 					return;
 				}
 				if (g_screen == Screen::Main) {
-					if (i == 10) {
+					if (i == 11) {
 						g_edit.achievement_notifications = !g_edit.achievement_notifications;
 						write_overlay_settings_to_ini();
 						/* Apply live immediately — no relaunch needed. Keep other
@@ -4627,15 +4653,15 @@ static void handle_event(const SDL_Event *e) {
 							live->emulate_iap,
 							g_edit.achievement_notifications,
 							live->use_cdn, live->rewrite_cdn);
-					} else if (i == 11) {
+					} else if (i == 12) {
 						g_edit.emulate_iap = !g_edit.emulate_iap;
 						write_overlay_settings_to_ini();
-					} else if (i == 12) {
+					} else if (i == 13) {
 						g_edit.lock_cursor = !g_edit.lock_cursor;
 						write_overlay_settings_to_ini();
 						pvz2_config_set_lock_cursor(g_edit.lock_cursor);
 						pvz2_host_update_cursor_lock();
-					} else if (i == 13) {
+					} else if (i == 14) {
 						g_edit.mute_in_background = !g_edit.mute_in_background;
 						write_overlay_settings_to_ini();
 						pvz2_config_set_mute_in_background(g_edit.mute_in_background);

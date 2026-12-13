@@ -130,6 +130,7 @@ std::mutex g_crashlytics_mu;
 std::string g_last_board_level;
 std::string g_last_world;
 std::string g_current_gsm_state;
+bool g_gsm_transition = false; /* GameStateTransitionController is fading between screens */
 std::string g_current_board_state;
 std::int32_t g_last_level_num = 0;
 std::int32_t g_last_goals_count = 0;
@@ -1238,6 +1239,8 @@ void crashlytics_set_string(DexCall &d) {
                 pvz2_presence_note("state", lvl.c_str());
             }
         }
+    } else if (key == "GameStateTransitionController TransitionState") {
+        g_gsm_transition = val != "GAMETRANSITIONSTATE_Off";
     } else if (key == "GameStateMgr State") {
         g_current_gsm_state = val;
         if (val != "GAME_Board" && val != "GAME_Game") {
@@ -1461,6 +1464,16 @@ extern "C" int pvz2_game_in_zen_garden(void) {
 extern "C" int pvz2_game_on_main_menu(void) {
     std::lock_guard<std::mutex> lk(pvz2native::dex::g_crashlytics_mu);
     return pvz2native::dex::g_current_gsm_state == "GAME_MainMenu" ? 1 : 0;
+}
+
+extern "C" int pvz2_game_in_transition(void) {
+    std::lock_guard<std::mutex> lk(pvz2native::dex::g_crashlytics_mu);
+    return pvz2native::dex::g_gsm_transition ? 1 : 0;
+}
+
+extern "C" int pvz2_game_on_mode_selector(void) {
+    std::lock_guard<std::mutex> lk(pvz2native::dex::g_crashlytics_mu);
+    return pvz2native::dex::g_current_gsm_state == "GAME_JoustOrAdventureSelector" ? 1 : 0;
 }
 
 extern "C" int pvz2_game_in_seed_chooser(void) {

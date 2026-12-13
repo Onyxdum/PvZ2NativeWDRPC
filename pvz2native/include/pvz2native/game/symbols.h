@@ -305,6 +305,18 @@ struct GameSymbols {
         std::uint32_t start_level_fn;
         std::uint32_t start_level_obj_got;
         std::uint32_t start_level_kind;
+        /* 4.5.2 only: the game keeps a summary of each level (title, objectives shown at its start), read from
+         * the level file once. `level_info_manager_fn` returns its owner, `level_info_get_fn` is
+         * fn(owner, const std::string &level, bool load) -> summary; the byte at +0x18 says it was loaded.
+         * The sandbox clears it so the level it starts is read again. 0 = not mapped. */
+        std::uint32_t level_info_manager_fn;
+        std::uint32_t level_info_get_fn;
+        /* 4.5.2 only: StarChallengePlantBeforeLine, so the sandbox can choose its tiles. In the loop that puts the
+         * mold down: `cmp r0, #5` with r5 = 0x174 + 4 * (column * 5 + row), where a tile is skipped and where it
+         * is covered. In the "can this be planted" check: `cmp r1, r7` with r5 -> {column, row}, where it is
+         * refused and where it is allowed. 0 = not mapped. */
+        std::uint32_t mold_place_cmp, mold_place_skip, mold_place_cover;
+        std::uint32_t mold_plant_cmp, mold_plant_refuse, mold_plant_allow;
         /* 4.5.2 only: PlantNightshade::Init (0x61fa30) calls SetNumPetals before clearing +0x10
          * (m_pfPetals), so uninitialized heap bytes make newly planted Nightshades show blue PF petals. */
         std::uint32_t nightshade_init_fn;

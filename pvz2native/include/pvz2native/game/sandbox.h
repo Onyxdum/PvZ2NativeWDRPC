@@ -21,6 +21,10 @@ int pvz2_sandbox_active(void);
 /* Copies the active sandbox level's display name (if any) into `out`. Returns length written. */
 int pvz2_sandbox_level_name(char *out, int cap);
 
+/* 4.5.2's mold challenge covers whole columns; the sandbox's level may name its tiles instead ("MoldTiles").
+ * 1 = mold on this tile, 0 = none, -1 = the level names no tiles (the game decides). */
+int pvz2_sandbox_mold_at(int column, int row);
+
 /* Native Sandbox configuration overlay (toggled with F9 on the World Map). */
 void pvz2_sandbox_ui_open(void);
 void pvz2_sandbox_ui_close(void);
@@ -28,6 +32,11 @@ int  pvz2_sandbox_ui_is_open(void);
 int  pvz2_sandbox_ui_handle_event(const SDL_Event *e, SDL_Window *window);
 void pvz2_sandbox_ui_draw(SDL_Window *window);
 void pvz2_sandbox_ui_shutdown(void);
+
+/* The Sandbox button on the game's main menu, left of the settings wrench (both versions lay that menu out
+ * the same). Shown only while the menu itself is; the event call returns 1 when the button took the event. */
+int  pvz2_sandbox_menu_button_event(const SDL_Event *e, SDL_Window *window);
+void pvz2_sandbox_menu_button_draw(SDL_Window *window);
 
 #ifdef __cplusplus
 }

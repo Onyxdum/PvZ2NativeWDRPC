@@ -128,6 +128,8 @@
 320 RCDATA "../assets/config/btn_friends_hud.bmp"
 321 RCDATA "../assets/config/sandbox_bgm.ogg"
 322 RCDATA "../assets/config/sandbox_icon.png"
+323 RCDATA "../assets/config/btn_sandbox_menu.bmp"
+324 RCDATA "../assets/config/btn_sandbox_menu_down.bmp"
 
 /* Steam Grid Artwork (350-352) */
 350 RCDATA "../assets/steam/Grid.png"

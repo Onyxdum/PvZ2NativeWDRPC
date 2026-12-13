@@ -1785,6 +1785,9 @@ static void host_pump(void) {
             achievements_screen_handle_event(&event);
         } else if (config_screen_is_open()) {
             config_screen_handle_event(&event);
+        } else if (g_booted && (friends_screen_hud_button_event(&event, g_window) ||
+                                pvz2_sandbox_menu_button_event(&event, g_window))) {
+            /* consumed by one of our buttons on the game's own screens */
         } else if (event.type != SDL_WINDOWEVENT) {
             handle_sdl_event(&event);
         }
@@ -2291,6 +2294,8 @@ int main(int argc, char **argv) {
                     config_screen_handle_event(&event);
                 } else if (friends_screen_hud_button_event(&event, window)) {
                     /* consumed by the 6.6.1 top-left Friends HUD button */
+                } else if (pvz2_sandbox_menu_button_event(&event, window)) {
+                    /* consumed by the main menu's Sandbox button */
                 } else if (event.type != SDL_WINDOWEVENT) {
                     handle_sdl_event(&event);
                 }
@@ -2351,6 +2356,7 @@ int main(int argc, char **argv) {
             if (!config_screen_is_open() && !achievements_screen_is_open() &&
                 !friends_screen_is_open() && !credits_screen_is_open() && !pvz2_sandbox_ui_is_open()) {
                 friends_screen_draw_hud_button(window);
+                pvz2_sandbox_menu_button_draw(window);
             }
             /* Draw config screen overlay on top of the game frame (before swap) */
             if (config_screen_is_open()) config_screen_draw(window);

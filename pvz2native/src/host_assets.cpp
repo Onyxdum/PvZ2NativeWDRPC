@@ -143,6 +143,8 @@ const RcAsset kRcAssets[] = {
     {320, "config/btn_friends_hud.bmp"},
     {321, "config/sandbox_bgm.ogg"},
     {322, "config/sandbox_icon.png"},
+    {323, "config/btn_sandbox_menu.bmp"},
+    {324, "config/btn_sandbox_menu_down.bmp"},
     {350, "steam/Grid.png"},
     {351, "steam/Hero.png"},
     {352, "steam/Logo.png"},

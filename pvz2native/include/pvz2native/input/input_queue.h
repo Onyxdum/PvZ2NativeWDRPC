@@ -86,6 +86,12 @@ int pvz2_game_on_world_map(void);
 /* Returns 1 while the main menu (title screen with the "Play" button and the news carousel) is shown. */
 int pvz2_game_on_main_menu(void);
 
+/* Returns 1 while the game is changing screens: the new one may already be the current state but still be loading. */
+int pvz2_game_in_transition(void);
+
+/* 6.6.1 only: the screen after PLAY that asks for Adventure or Battlez. */
+int pvz2_game_on_mode_selector(void);
+
 /* Returns 1 while the Zen Garden (the greenhouse with the plant pots) is shown. */
 int pvz2_game_in_zen_garden(void);
 

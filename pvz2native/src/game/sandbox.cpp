@@ -7,6 +7,7 @@
 #include <pvz2native/log.h>
 #include <pvz2native/rton_tree.h>
 #include <pvz2native/runtime/dynarmic_config.h>
+#include <pvz2native/surface.h>
 
 #include <glad/gl.h>
 #include "stb_truetype.h"
@@ -38,6 +39,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <random>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -64,6 +66,56 @@ std::chrono::steady_clock::time_point g_launched_at{};
 bool g_on_map = false;
 bool g_left_map_for_sandbox = false;
 constexpr std::chrono::milliseconds kMapSettle{1500};
+
+/* A level asked for on the main menu waits for the map: the buttons on the way there (PLAY, and Adventure on
+ * 6.6.1's Adventure/Battlez screen) are pressed for the player, and the level starts once the map is up. The
+ * request is guarded by g_mu; the presses belong to the main thread. */
+bool g_request_from_menu = false;
+std::chrono::steady_clock::time_point g_requested_at{};
+enum class MenuStop { none, main_menu, mode_selector };
+MenuStop g_menu_stop = MenuStop::none;
+std::chrono::steady_clock::time_point g_menu_stop_at{};
+int g_menu_presses = 0;
+bool g_menu_press_down = false;
+int g_menu_press_x = 0, g_menu_press_y = 0;
+std::chrono::steady_clock::time_point g_menu_press_at{};
+constexpr std::chrono::seconds kMenuRequestMax{180};
+
+bool can_request_level() {
+    return !pvz2_game_is_in_level() && (pvz2_game_on_world_map() || pvz2_game_on_main_menu() || pvz2_game_on_mode_selector());
+}
+
+/* With g_mu held. */
+void note_request() {
+    g_request_from_menu = !pvz2_game_on_world_map();
+    g_requested_at = std::chrono::steady_clock::now();
+}
+
+/* Called each frame while a request is on its way from the main menu to the map. */
+void press_towards_map(std::chrono::steady_clock::time_point now) {
+    const MenuStop stop = pvz2_game_on_main_menu()       ? MenuStop::main_menu
+                          : pvz2_game_on_mode_selector() ? MenuStop::mode_selector
+                                                         : MenuStop::none;
+    if (stop != g_menu_stop) {
+        g_menu_stop = stop;
+        g_menu_stop_at = now;
+        g_menu_presses = 0;
+    }
+    if (stop == MenuStop::none || g_menu_press_down || g_menu_presses >= 3) return;
+    /* Let the screen finish coming in; press again only if nothing happened for a while. */
+    const auto since = now - (g_menu_presses == 0 ? std::max(g_menu_stop_at, g_requested_at) : g_menu_press_at);
+    const int wait_ms = g_menu_presses > 0 ? 4000 : (stop == MenuStop::main_menu ? 400 : 1200);
+    if (since < std::chrono::milliseconds(wait_ms)) return;
+    const float w = (float)pvz2_touch_space_width(), h = (float)pvz2_touch_space_height();
+    const bool play = stop == MenuStop::main_menu;
+    g_menu_press_x = (int)(w * 0.5f - (play ? 0.0f : h * 0.30f));
+    g_menu_press_y = (int)(h * (play ? 0.911f : 0.47f));
+    pvz2_input_push_touch(PVZ2_TOUCH_DOWN, g_menu_press_x, g_menu_press_y);
+    g_menu_press_down = true;
+    g_menu_press_at = now;
+    ++g_menu_presses;
+    pvz2_log("[sandbox] pressing %s on the way to the map (%d)", play ? "PLAY" : "Adventure", g_menu_presses);
+}
 
 /* =========================================================================
  * JSON -> RTON v1 encoder (supports full PvZ2 level JSONs & RTID strings)
@@ -425,31 +477,32 @@ struct StageOption {
 };
 
 static constexpr StageOption kStages[] = {
+    /* World names as the game's own string tables have them (WORLD_NAME_*, JOUST_NAME in the 6.6.1 OBB). */
     {"EgyptStage",     "EgyptMowers",     "Ancient Egypt",      "Antiguo Egipto",         "Égypte antique",       "Altes Ägypten",      "Egito Antigo",         "Antico Egitto",       false},
-    {"PirateStage",    "PirateMowers",    "Pirate Seas",        "Mares Piratas",          "Mers pirates",         "Piratenseen",        "Mares dos Piratas",    "Mari dei Pirati",     false},
-    {"WestStage",      "WestMowers",      "Wild West",          "Salvaje Oeste",          "Far West",             "Wilder Westen",      "Velho Oeste",          "Selvaggio West",      false},
-    {"IceageStage",    "IceageMowers",    "Frostbite Caves",    "Cuevas Congeladas",      "Grottes glaciaires",   "Eiszeit-Höhlen",     "Cavernas Geladas",     "Grotte Congelate",    false},
-    {"LostCityStage",  "LostCityMowers",  "Lost City",          "Ciudad Perdida",         "Cité perdue",          "Verlorene Stadt",    "Cidade Perdida",       "Città Perduta",       false},
-    {"FutureStage",    "FutureMowers",    "Far Future",         "Futuro Lejano",          "Futur lointain",       "Ferne Zukunft",      "Futuro Distante",      "Futuro Lontano",      false},
-    {"DarkStage",      "DarkMowers",      "Dark Ages",          "Edad Oscura",            "Âge sombre",           "Dunkle Zeiten",      "Idade das Trevas",     "Età Oscura",          false},
-    {"EightiesStage",  "EightiesMowers",  "Neon Mixtape Tour",  "Vueltacasete de Neón",   "Tournée Néon",         "Neon-Mixtape-Tour",  "Turnê Mixtape Neon",   "Tour Mixtape Neon",   false},
-    {"DinoStage",      "DinoMowers",      "Jurassic Marsh",     "Pantano del Jurásico",   "Marais jurassique",    "Jura-Sumpf",         "Pântano Jurássico",    "Palude Giurassica",   false},
-    {"BeachStage",     "BeachMowers",     "Big Wave Beach",     "Playa de la Gran Ola",   "Plage des grandes vagues", "Große-Welle-Strand", "Praia da Onda Gigante", "Spiaggia Onda Grande", false},
-    {"ModernStage",    "ModernMowers",    "Modern Day",         "Tiempos Modernos",       "Temps modernes",       "Moderne Zeiten",     "Tempos Modernos",      "Tempi Moderni",       false},
-    {"FrontLawnStage", "FrontLawnMowers", "Front Lawn",         "Jardín Delantero",       "Jardin d'entrée",      "Vorgarten",          "Jardim da Frente",     "Giardino Frontale",   false},
-    {"JoustStage",     "JoustMowers",     "Battlez Arena",      "Arena Batallaz",         "Arène Bataillz",       "Arena",              "Arena Batalhaz",       "Arena",               true},
+    {"PirateStage",    "PirateMowers",    "Pirate Seas",        "Mares piratas",          "Mers pirates",         "Die Piratensee",     "Mar dos Piratas",      "Mari dei pirati",     false},
+    {"WestStage",      "WestMowers",      "Wild West",          "Salvaje Oeste",          "Far West",             "Wilder Westen",      "Velho Oeste",          "Selvaggio west",      false},
+    {"IceageStage",    "IceageMowers",    "Frostbite Caves",    "Cuevas congeladas",      "Grottes glaciaires",   "Frostbeulen-Höhlen", "Cavernas da Geladura", "Grotte congelate",    false},
+    {"LostCityStage",  "LostCityMowers",  "Lost City",          "Ciudad Perdida",         "Cité perdue",          "Verlorene Stadt",    "Cidade Perdida",       "Città perduta",       false},
+    {"FutureStage",    "FutureMowers",    "Far Future",         "Futuro lejano",          "Futur éloigné",        "Die ferne Zukunft",  "Futuro Distante",      "Futuro lontano",      false},
+    {"DarkStage",      "DarkMowers",      "Dark Ages",          "Edad Oscura",            "L'Âge des ténèbres",   "Mittelalter",        "Idade das Trevas",     "Secoli bui",          false},
+    {"EightiesStage",  "EightiesMowers",  "Neon Mixtape Tour",  "Vueltacasete de neón",   "Tournée Fluotonik",    "Neon-Mixtape-Tour",  "Turnê Idade da Juba",  "Neon Discomix Tour",  false},
+    {"DinoStage",      "DinoMowers",      "Jurassic Marsh",     "Pantano del jurásico",   "Jurassic Mare",        "Jurassisches Moor",  "Pântano Jurássico",    "Pantano giurassico",  false},
+    {"BeachStage",     "BeachMowers",     "Big Wave Beach",     "Playa de la gran ola",   "Plage des déferlantes", "Riesenwellen-Strand", "Praia da Boa Onda",   "Grande orda sulla spiaggia", false},
+    {"ModernStage",    "ModernMowers",    "Modern Day",         "Tiempos modernos",       "Temps modernes",       "Moderne",            "Vida Moderna",         "Tempi moderni",       false},
+    {"FrontLawnStage", "FrontLawnMowers", "Front Lawn",         "Jardín delantero",       "Jardin d'entrée",      "Vorgarten",          "Jardim da Frente",     "Giardino frontale",   false},
+    {"JoustStage",     "JoustMowers",     "Battlez",            "Batallaz",               "Baztons",              "Battlez",            "Batalhaz",             "Battlez",             true},
 };
 static constexpr int kStageCount = (int)(sizeof(kStages) / sizeof(kStages[0]));
-static constexpr int kSunChoices[] = {50, 500, 2000, 5000, 9900};
+static constexpr int kSunChoices[] = {0, 50, 500, 2000, 5000, 9900};
 static constexpr int kSunChoiceCount = (int)(sizeof(kSunChoices) / sizeof(kSunChoices[0]));
 static constexpr int kWaveChoices[] = {1, 3, 5, 10, 15};
 static constexpr int kWaveChoiceCount = (int)(sizeof(kWaveChoices) / sizeof(kWaveChoices[0]));
 
 struct SandboxConfig {
     int stage_idx = 10;      /* Modern Day by default */
-    int mode = 1;            /* 0 = Normal, 1 = Last Stand */
-    int sun_idx = 4;         /* 9900 sun */
-    int plantfood = 3;       /* 0..5 */
+    int mode = 0;            /* 0 = Normal, 1 = Last Stand */
+    int sun_idx = 0;         /* 0 sun */
+    int plantfood = 0;       /* 0..5 */
     bool mowers = true;
     int zombie_preset = 0;   /* 0 = Basic, 1 = Gargantuars, 2 = Horde, 3 = Dummy */
     int waves_idx = 2;       /* 5 waves */
@@ -484,7 +537,6 @@ std::string build_sandbox_json(const SandboxConfig &c) {
       << "      \"objclass\": \"LevelDefinition\",\n"
       << "      \"objdata\": {\n"
       << "        \"Description\": \"PvZ2Native Sandbox\",\n"
-      << "        \"LevelNumber\": 1,\n"
       << "        \"Loot\": \"RTID(DefaultLoot@LevelModules)\",\n"
       << "        \"Modules\": [\n"
       << "          \"RTID(ZombiesDeadWinCon@LevelModules)\",\n"
@@ -643,15 +695,15 @@ static const SandboxStrings kStrEN = {
 };
 static const SandboxStrings kStrES = {
     "Modo Sandbox", "Configura un nivel de prueba o carga cualquier nivel .json de PvZ2 (F9)",
-    "Mundo", "Modo", "Normal", "Último Batallón", "Sol inicial", "Nutrientes", "Cortacéspedes", "Sí", "No",
-    "Zombis", "Clásico", "Zombisteins", "Horda", "Zombi de prueba", "Oleadas",
+    "Mundo", "Modo", "Normal", "El último batallón", "Sol inicial", "Nutrientes", "Cortadoras de césped", "Sí", "No",
+    "Zombis", "Clásico", "Zombisteins", "Horda", "Zombi básico de prueba", "Oleadas",
     "Nivel .json propio", "Cargar nivel .json...", "Quitar nivel .json", "(Sandbox integrado)",
     "JUGAR", "CERRAR", "Abre el mapa de mundos primero para entrar al Sandbox",
     "Archivo JSON de nivel no válido", "Cargado: ", "Editor Visual (Web)"
 };
 static const SandboxStrings kStrFR = {
     "Mode Sandbox", "Configure un niveau de test ou charge un niveau .json PvZ2 (F9)",
-    "Monde", "Mode", "Normal", "Dernier Rempart", "Soleil initial", "Engrais", "Tondeuses", "Oui", "Non",
+    "Monde", "Mode", "Normal", "Dernier rempart", "Soleil initial", "Engrais", "Tondeuses à gazon", "Oui", "Non",
     "Zombies", "Classique", "Gargantuas", "Horde", "Cible de test", "Vagues",
     "Niveau .json", "Charger un niveau .json...", "Retirer le niveau .json", "(Sandbox intégré)",
     "JOUER", "FERMER", "Ouvre la carte du monde d'abord pour lancer le Sandbox",
@@ -659,7 +711,7 @@ static const SandboxStrings kStrFR = {
 };
 static const SandboxStrings kStrDE = {
     "Sandbox-Modus", "Testlevel konfigurieren oder PvZ2-.json-Level laden (F9)",
-    "Welt", "Modus", "Normal", "Letztes Gefecht", "Start-Sonne", "Pflanzennahrung", "Rasenmäher", "An", "Aus",
+    "Welt", "Modus", "Normal", "Das letzte Gefecht", "Start-Sonne", "Spezialdünger", "Rasenmäher", "An", "Aus",
     "Zombies", "Klassisch", "Gargantuas", "Horde", "Test-Zombie", "Wellen",
     "Eigenes .json-Level", ".json-Level laden...", ".json-Level entfernen", "(Eingebaute Sandbox)",
     "SPIELEN", "SCHLIESSEN", "Öffne zuerst die Weltkarte, um die Sandbox zu starten",
@@ -667,16 +719,16 @@ static const SandboxStrings kStrDE = {
 };
 static const SandboxStrings kStrPT = {
     "Modo Sandbox", "Configure um nível de teste ou carregue qualquer nível .json do PvZ2 (F9)",
-    "Mundo", "Modo", "Normal", "Última Resistência", "Sol inicial", "Adubo", "Cortadores", "Sim", "Não",
-    "Zumbis", "Clássico", "Devoradores", "Horda", "Zumbi de teste", "Ondas",
+    "Mundo", "Modo", "Normal", "Última Defesa", "Sol inicial", "Adubo", "Cortadores de grama", "Sim", "Não",
+    "Zumbis", "Clássico", "Zumbis Devoradores", "Horda", "Zumbi de teste", "Ondas",
     "Nível .json próprio", "Carregar nível .json...", "Remover nível .json", "(Sandbox integrado)",
     "JOGAR", "FECHAR", "Abra o mapa de mundos primeiro para iniciar o Sandbox",
     "Arquivo JSON de nível inválido", "Carregado: ", "Editor Visual (Web)"
 };
 static const SandboxStrings kStrIT = {
     "Modalità Sandbox", "Configura un livello di prova o carica un livello .json di PvZ2 (F9)",
-    "Mondo", "Modalità", "Normale", "Ultima Difesa", "Sole iniziale", "Cibo Pianta", "Tosaerba", "Sì", "No",
-    "Zombi", "Classico", "Gargantua", "Orda", "Zombi di prova", "Ondate",
+    "Mondo", "Modalità", "Normale", "Resistenza estrema", "Sole iniziale", "Ricostituente", "Tosaerba", "Sì", "No",
+    "Zombi", "Classico", "Zombi orchi", "Orda", "Zombi di prova", "Ondate",
     "Livello .json", "Carica livello .json...", "Rimuovi livello .json", "(Sandbox integrata)",
     "GIOCA", "CHIUDI", "Apri prima la mappa del mondo per avviare la Sandbox",
     "File JSON di livello non valido", "Caricato: ", "Editor Visivo (Web)"
@@ -793,9 +845,26 @@ std::string extract_json_level_name(const std::string &json) {
     return name;
 }
 
+/* Bit column * 5 + row for each tile of "MoldTiles": [[9 x 0/1] x 5]; kMoldListed when the level has the list. */
+constexpr std::uint64_t kMoldListed = 1ull << 63;
+std::atomic<std::uint64_t> g_mold{0};
+
+std::uint64_t mold_tiles_of(const std::string &json) {
+    const std::size_t k = json.find("\"MoldTiles\"");
+    if (k == std::string::npos) return 0;
+    std::uint64_t mask = kMoldListed;
+    int n = 0;
+    for (std::size_t i = k + 11; i < json.size() && n < 45 && json[i] != '}'; ++i) {
+        if (json[i] != '0' && json[i] != '1') continue;
+        if (json[i] == '1') mask |= 1ull << ((n % 9) * 5 + n / 9);
+        ++n;
+    }
+    return mask;
+}
+
 void launch_sandbox_level() {
     const SandboxStrings *S = sb_strings();
-    if (!pvz2_game_on_world_map() || pvz2_game_is_in_level()) {
+    if (!can_request_level()) {
         g_ui_status = S->open_map_first;
         g_ui_status_err = true;
         return;
@@ -809,11 +878,13 @@ void launch_sandbox_level() {
         return;
     }
     const std::string lvl_name = extract_json_level_name(json);
+    g_mold.store(mold_tiles_of(json));
     {
         std::lock_guard<std::mutex> lk(g_mu);
         g_level_rton = std::move(rton);
         g_level_name = lvl_name;
         g_requested = "egypt2";
+        note_request();
     }
     pvz2_log("[sandbox] queued %s (%zu RTON bytes)",
              g_scfg.custom_name.empty() ? kStages[g_scfg.stage_idx].stage_mod : g_scfg.custom_name.c_str(),
@@ -839,6 +910,54 @@ std::thread g_http_thread;
 std::atomic<bool> g_http_stop{false};
 std::atomic<int> g_http_port{0};
 SbSocket g_http_listen = kBadSock;
+
+/* Any web page the player has open can send requests to 127.0.0.1, so the editor only answers its own
+ * tab: the game opens it with a random key (?t=...), which becomes a SameSite=Strict cookie that other
+ * sites cannot make the browser send, and the Host header must be this server (no DNS rebinding). */
+std::string g_http_token;
+
+#ifdef MSG_NOSIGNAL
+constexpr int kSendFlags = MSG_NOSIGNAL; /* a closed tab must not kill the game with SIGPIPE */
+#else
+constexpr int kSendFlags = 0;
+#endif
+
+std::string make_http_token() {
+    std::random_device rd;
+    static const char kHex[] = "0123456789abcdef";
+    std::string t;
+    for (int i = 0; i < 32; ++i) t.push_back(kHex[rd() & 15u]);
+    return t;
+}
+
+/* Value of header `name` (lowercase, without the colon) in the raw header block, trimmed. */
+std::string header_value(const std::string &headers, const char *name) {
+    std::string low = headers;
+    for (char &ch : low) ch = (char)std::tolower((unsigned char)ch);
+    const std::string key = std::string("\r\n") + name + ":";
+    const std::size_t at = low.find(key);
+    if (at == std::string::npos) return {};
+    std::size_t b = at + key.size();
+    const std::size_t e = headers.find("\r\n", b);
+    std::string v = headers.substr(b, (e == std::string::npos ? headers.size() : e) - b);
+    while (!v.empty() && (v.front() == ' ' || v.front() == '\t')) v.erase(v.begin());
+    while (!v.empty() && (v.back() == ' ' || v.back() == '\t')) v.pop_back();
+    return v;
+}
+
+bool cookie_has_token(const std::string &cookie_header, const std::string &token) {
+    const std::string want = "sbt=" + token;
+    std::size_t p = 0;
+    while (p < cookie_header.size()) {
+        std::size_t semi = cookie_header.find(';', p);
+        if (semi == std::string::npos) semi = cookie_header.size();
+        std::string part = cookie_header.substr(p, semi - p);
+        while (!part.empty() && part.front() == ' ') part.erase(part.begin());
+        if (part == want) return true;
+        p = semi + 1;
+    }
+    return false;
+}
 
 std::string json_escape(const std::string &s) {
     std::string out;
@@ -893,18 +1012,20 @@ std::filesystem::path sandbox_dir() {
     return p;
 }
 
-void send_http_resp(SbSocket c, int code, const char *status, const char *ctype, const std::string &body) {
+void send_http_resp(SbSocket c, int code, const char *status, const char *ctype, const std::string &body,
+                    const std::string &extra_headers = {}) {
     std::ostringstream hdr;
     hdr << "HTTP/1.1 " << code << " " << status << "\r\n"
         << "Content-Type: " << ctype << "\r\n"
         << "Content-Length: " << body.size() << "\r\n"
         << "Cache-Control: no-store\r\n"
+        << extra_headers
         << "Connection: close\r\n\r\n";
     const std::string h = hdr.str();
-    send(c, h.data(), (int)h.size(), 0);
+    send(c, h.data(), (int)h.size(), kSendFlags);
     std::size_t off = 0;
     while (off < body.size()) {
-        const int n = send(c, body.data() + off, (int)std::min<std::size_t>(body.size() - off, 65536), 0);
+        const int n = send(c, body.data() + off, (int)std::min<std::size_t>(body.size() - off, 65536), kSendFlags);
         if (n <= 0) break;
         off += (std::size_t)n;
     }
@@ -962,8 +1083,47 @@ void handle_http_client(SbSocket c) {
         return {};
     };
 
+    /* Only this server's own address, and only the tab the game opened (see g_http_token). */
+    const std::string headers = req.substr(0, header_end);
+    {
+        const std::string host = header_value(headers, "host");
+        const std::string port = std::to_string(g_http_port.load());
+        if (host != "127.0.0.1:" + port && host != "localhost:" + port) {
+            send_http_resp(c, 403, "Forbidden", "text/plain", "Forbidden");
+            return;
+        }
+    }
+    const bool has_cookie = cookie_has_token(header_value(headers, "cookie"), g_http_token);
     if (method == "GET" && (path == "/" || path == "/index.html")) {
-        send_http_resp(c, 200, "OK", "text/html; charset=utf-8", kSandboxEditorHtml);
+        if (get_param("t") == g_http_token) {
+            /* Drop the key from the address bar once it is a cookie. */
+            send_http_resp(c, 303, "See Other", "text/plain", "",
+                           "Set-Cookie: sbt=" + g_http_token + "; Path=/; HttpOnly; SameSite=Strict\r\n"
+                           "Location: /\r\n");
+            return;
+        }
+        if (!has_cookie) {
+            send_http_resp(c, 403, "Forbidden", "text/html; charset=utf-8",
+                           "<!DOCTYPE html><meta charset=utf-8><title>Sandbox Editor</title>"
+                           "<p style=\"font:16px system-ui;margin:40px\">Open the editor from the game: "
+                           "F9 on the world map, then <b>Visual Editor</b>.<br>"
+                           "Abre el editor desde el juego: F9 en el mapa y luego <b>Editor visual</b>.</p>");
+            return;
+        }
+        /* The page speaks the game's language: it reads <html lang>, set here from the game's locale. */
+        std::string page = kSandboxEditorHtml;
+        const pvz2_config_t *cfg = pvz2_config();
+        std::string lang = (cfg && cfg->user_locale[0]) ? std::string(cfg->user_locale, 2) : "en";
+        for (char &ch : lang) ch = (char)std::tolower((unsigned char)ch);
+        if (lang.size() != 2 || !std::isalpha((unsigned char)lang[0]) || !std::isalpha((unsigned char)lang[1])) lang = "en";
+        const std::string from = "<html lang=\"es\">";
+        if (const std::size_t at = page.find(from); at != std::string::npos)
+            page.replace(at, from.size(), "<html lang=\"" + lang + "\">");
+        send_http_resp(c, 200, "OK", "text/html; charset=utf-8", page);
+        return;
+    }
+    if (path.compare(0, 5, "/api/") == 0 && !has_cookie) {
+        send_http_resp(c, 403, "Forbidden", "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"forbidden\"}");
         return;
     }
     if (method == "GET" && (path == "/favicon.png" || path == "/favicon.ico")) {
@@ -1029,11 +1189,11 @@ void handle_http_client(SbSocket c) {
             << "Cache-Control: max-age=3600\r\n"
             << "Connection: close\r\n\r\n";
         const std::string h = hdr.str();
-        send(c, h.data(), (int)h.size(), 0);
+        send(c, h.data(), (int)h.size(), kSendFlags);
         std::size_t off = r_start;
         while (off <= r_end) {
             const int n = send(c, audio.data() + off,
-                               (int)std::min<std::size_t>(r_end - off + 1, 65536), 0);
+                               (int)std::min<std::size_t>(r_end - off + 1, 65536), kSendFlags);
             if (n <= 0) break;
             off += (std::size_t)n;
         }
@@ -1048,6 +1208,7 @@ void handle_http_client(SbSocket c) {
         js << "{\"version\":\"" << json_escape(sym().version ? sym().version : "4.5.2")
            << "\",\"locale\":\"" << json_escape(loc)
            << "\",\"onWorldMap\":" << (on_map ? "true" : "false")
+           << ",\"onMainMenu\":" << (can_request_level() && !on_map ? "true" : "false")
            << ",\"inLevel\":" << (in_lvl ? "true" : "false")
            << ",\"savedLevels\":[";
         std::error_code ec;
@@ -1066,7 +1227,7 @@ void handle_http_client(SbSocket c) {
         return;
     }
     if (method == "POST" && path == "/api/play") {
-        if (!pvz2_game_on_world_map() || pvz2_game_is_in_level()) {
+        if (!can_request_level()) {
             send_http_resp(c, 200, "OK", "application/json; charset=utf-8",
                            "{\"ok\":false,\"error\":\"Abre el mapa de mundos en PvZ2 primero\"}");
             return;
@@ -1080,11 +1241,13 @@ void handle_http_client(SbSocket c) {
         }
         const std::size_t nbytes = rton.size();
         const std::string lvl_name = extract_json_level_name(body);
+        g_mold.store(mold_tiles_of(body));
         {
             std::lock_guard<std::mutex> lk(g_mu);
             g_level_rton = std::move(rton);
             g_level_name = lvl_name;
             g_requested = "egypt2";
+            note_request();
         }
         g_ui_open.store(false, std::memory_order_release);
         pvz2_log("[sandbox] web studio queued level (%zu RTON bytes)", nbytes);
@@ -1157,6 +1320,7 @@ int ensure_editor_server() {
         return 0;
     }
     const int port = (int)ntohs(addr.sin_port);
+    if (g_http_token.empty()) g_http_token = make_http_token();
     g_http_listen = sock;
     g_http_stop.store(false);
     g_http_port.store(port);
@@ -1188,6 +1352,12 @@ void stop_editor_server() {
     std::lock_guard<std::mutex> lk(g_http_mu);
     if (g_http_port.load() == 0) return;
     g_http_stop.store(true);
+    /* On Linux closing a socket does not wake a thread blocked in accept() on it: shut it down first. */
+#ifdef _WIN32
+    shutdown(g_http_listen, SD_BOTH);
+#else
+    shutdown(g_http_listen, SHUT_RDWR);
+#endif
     sb_close_sock(g_http_listen);
     g_http_listen = kBadSock;
     if (g_http_thread.joinable()) g_http_thread.join();
@@ -1202,7 +1372,7 @@ void open_visual_editor() {
         return;
     }
     const std::string url = "http://127.0.0.1:" + std::to_string(port) + "/";
-    SDL_OpenURL(url.c_str());
+    SDL_OpenURL((url + "?t=" + g_http_token).c_str());
     g_ui_status = url;
     g_ui_status_err = false;
 }
@@ -1827,6 +1997,25 @@ std::uint32_t guest_std_string(pvz2_elf_image_t *img, GuestRuntime *rt, const st
     return obj;
 }
 
+/* Makes the game read its summary of a level again (see level_info_get_fn): with the sandbox's level while one is
+ * being started, so its objectives are listed, and with the game's own once back on the map. */
+void refresh_level_info(pvz2_elf_image_t *img, GuestRuntime *rt, std::uint32_t name) {
+    const auto &p = sym().patch;
+    if (p.level_info_manager_fn == 0 || p.level_info_get_fn == 0 || name == 0) return;
+    const std::uint32_t owner = runtime::call_guest_quiet_args(img, rt, p.level_info_manager_fn, nullptr, 0);
+    if (owner == 0) return;
+    std::uint32_t args[3] = {owner, name, 0};
+    const std::uint32_t info = runtime::call_guest_quiet_args(img, rt, p.level_info_get_fn, args, 3);
+    if (info == 0 || info + 0x19 > img->mem_size) return;
+    img->mem[info + 0x18] = 0;
+    args[2] = 1;
+    runtime::call_guest_quiet_args(img, rt, p.level_info_get_fn, args, 3);
+}
+
+/* The level being played, its name in guest memory. */
+std::string g_level_started;
+std::uint32_t g_guest_level_name = 0;
+
 }  // namespace
 
 std::vector<std::uint8_t> sandbox_json_to_rton(const std::string &json, std::string *err_out) {
@@ -1866,20 +2055,37 @@ void sandbox_tick(pvz2_elf_image_t *img, GuestRuntime *rt) {
         } else if (g_left_map_for_sandbox || (now - g_launched_at) > std::chrono::seconds(10)) {
             g_active.store(false, std::memory_order_release);
             g_left_map_for_sandbox = false;
+            refresh_level_info(img, rt, g_guest_level_name);
         }
     }
-    if (map && !g_on_map) g_map_since = now;
-    g_on_map = map;
+    /* The map counts from when it has finished coming in: a level started while it still loads leaves 6.6.1's
+     * loading flower on the screen, blocking every touch. */
+    const bool map_in = map && !pvz2_game_in_transition();
+    if (map_in && !g_on_map) g_map_since = now;
+    g_on_map = map_in;
+    /* Always let go of a button pressed for the player, whatever the screen is by now. */
+    if (g_menu_press_down && now - g_menu_press_at >= std::chrono::milliseconds(120)) {
+        pvz2_input_push_touch(PVZ2_TOUCH_UP, g_menu_press_x, g_menu_press_y);
+        g_menu_press_down = false;
+    }
     std::string level;
     {
         std::lock_guard<std::mutex> lk(g_mu);
         if (g_requested.empty()) return;
+        if (!map && g_request_from_menu && !pvz2_game_is_in_level() && now - g_requested_at < kMenuRequestMax) {
+            press_towards_map(now);
+            return;
+        }
+        if (map) {
+            g_request_from_menu = false;
+            g_menu_stop = MenuStop::none;
+        }
         if (!map) { /* left the map before the level started: forget the request */
             pvz2_log("[sandbox] request for %s dropped (left the world map)", g_requested.c_str());
             g_requested.clear();
             return;
         }
-        if (now - g_map_since < kMapSettle) return;
+        if (!map_in || now - g_map_since < kMapSettle) return;
         level.swap(g_requested);
     }
     const auto &p = sym().patch;
@@ -1888,7 +2094,11 @@ void sandbox_tick(pvz2_elf_image_t *img, GuestRuntime *rt) {
         return;
     }
     const std::uint32_t obj = rd32(img, rd32(img, img->so_base + p.start_level_obj_got));
-    const std::uint32_t name = guest_std_string(img, rt, level);
+    if (g_guest_level_name == 0 || g_level_started != level) {
+        g_guest_level_name = guest_std_string(img, rt, level);
+        g_level_started = level;
+    }
+    const std::uint32_t name = g_guest_level_name;
     if (obj == 0 || name == 0) {
         pvz2_log("[sandbox] cannot start %s (object 0x%08x, name 0x%08x)", level.c_str(), obj, name);
         return;
@@ -1897,6 +2107,7 @@ void sandbox_tick(pvz2_elf_image_t *img, GuestRuntime *rt) {
     g_left_map_for_sandbox = false;
     g_launched_at = now;
     g_active.store(true, std::memory_order_release);
+    refresh_level_info(img, rt, name);
     if (p.start_level_kind == 1) {
         const std::uint32_t args[3] = {obj, name, 1};
         runtime::call_guest_quiet_args(img, rt, p.start_level_fn, args, 3);
@@ -1928,6 +2139,13 @@ extern "C" int pvz2_sandbox_level_name(char *out, int cap) {
     std::memcpy(out, pvz2native::g_level_name.data(), n);
     out[n] = '\0';
     return (int)n;
+}
+
+extern "C" int pvz2_sandbox_mold_at(int column, int row) {
+    const std::uint64_t mask = pvz2_sandbox_active() ? pvz2native::g_mold.load() : 0;
+    if ((mask & pvz2native::kMoldListed) == 0) return -1;
+    if (column < 0 || column > 8 || row < 0 || row > 4) return 0;
+    return (mask >> (column * 5 + row)) & 1 ? 1 : 0;
 }
 
 extern "C" void pvz2_sandbox_ui_open(void) {
@@ -2395,6 +2613,148 @@ extern "C" void pvz2_sandbox_ui_draw(SDL_Window *window) {
     glPopMatrix();
     glMatrixMode(GL_PROJECTION);
     glPopMatrix();
+    glPopAttrib();
+    glUseProgram(prev_program);
+    glBindFramebuffer(GL_FRAMEBUFFER, prev_fbo);
+    glViewport(prev_viewport[0], prev_viewport[1], prev_viewport[2], prev_viewport[3]);
+}
+
+namespace pvz2native {
+namespace {
+/* Positions measured with the window 900 high; the menu's corner buttons keep their distance to the window's
+ * sides and scale with its height. The slot is one button step (153) left of the wrench's. */
+constexpr float kMenuRef = 900.0f;
+constexpr float kMenuBtnRight = 479.0f, kMenuBtnY = 781.0f, kMenuBtnW = 106.0f, kMenuBtnH = 78.0f;
+SbTex g_menu_btn, g_menu_btn_pressed;
+bool g_menu_btn_down = false, g_menu_btn_over = false;
+float g_menu_btn_vis = 0.0f;
+
+UIRect menu_btn_rect(float w, float h) {
+    const float u = h / kMenuRef;
+    return {w - kMenuBtnRight * u, kMenuBtnY * u, kMenuBtnW * u, kMenuBtnH * u};
+}
+
+/* How lit the main menu is, 0..1, from the white frames of its PLAY and wrench buttons with their dark outline
+ * just outside: 0 when they are not there, less than 1 under a dialog or a fade. */
+float main_menu_light(int ww, int wh) {
+    const float u = (float)wh / kMenuRef, w = (float)ww;
+    auto read = [&](float x, float y, int rgb[3]) {
+        unsigned char p[4] = {};
+        const int ix = std::max(0, std::min(ww - 1, (int)x)), iy = std::max(0, std::min(wh - 1, (int)(y * u)));
+        glReadPixels(ix, wh - 1 - iy, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, p);
+        for (int k = 0; k < 3; ++k) rgb[k] = p[k];
+    };
+    auto frame = [&](float xa, float ya, float xb, float yb, float xo, float yo) {
+        int a[3], b[3], o[3];
+        read(xa, ya, a);
+        read(xb, yb, b);
+        read(xo, yo, o);
+        const int la = std::min({a[0], a[1], a[2]}), lb = std::min({b[0], b[1], b[2]});
+        if (std::max({a[0], a[1], a[2]}) - la > 16 || std::max({b[0], b[1], b[2]}) - lb > 16) return 0.0f;
+        const int l = std::min(la, lb);
+        if (std::abs(la - lb) > 24 || std::max({o[0], o[1], o[2]}) > l / 2) return 0.0f;
+        return std::min(1.0f, (float)l / 250.0f);
+    };
+    const float c = w * 0.5f;
+    return std::max(frame(c - 103.5f * u, 820.0f, c + 104.0f * u, 820.0f, c - 108.0f * u, 820.0f),
+                    frame(w - 225.5f * u, 840.0f, w - 321.0f * u, 800.0f, w - 222.0f * u, 840.0f));
+}
+}  // namespace
+}  // namespace pvz2native
+
+extern "C" int pvz2_sandbox_menu_button_event(const SDL_Event *e, SDL_Window *window) {
+    using namespace pvz2native;
+    if (!e || !window || !pvz2_game_on_main_menu() || g_menu_btn_vis < 0.9f) {
+        g_menu_btn_down = false;
+        return 0;
+    }
+    int ww = 0, wh = 0;
+    SDL_GetWindowSize(window, &ww, &wh);
+    const UIRect r = menu_btn_rect((float)ww, (float)wh);
+    const bool left = (e->type == SDL_MOUSEBUTTONDOWN || e->type == SDL_MOUSEBUTTONUP) && e->button.button == SDL_BUTTON_LEFT;
+    auto inside = [&](int x, int y) {
+        return (float)x >= r.x && (float)x <= r.x + r.w && (float)y >= r.y && (float)y <= r.y + r.h;
+    };
+    const bool in = left && inside(e->button.x, e->button.y);
+    if (left && e->type == SDL_MOUSEBUTTONDOWN && in) {
+        g_menu_btn_down = g_menu_btn_over = true;
+        return 1;
+    }
+    if (!g_menu_btn_down) return 0;
+    if (left && e->type == SDL_MOUSEBUTTONUP) {
+        g_menu_btn_down = false;
+        if (in) {
+            pvz2_log("[sandbox] opened from the main menu");
+            pvz2_sandbox_ui_open();
+        }
+        return 1;
+    }
+    if (e->type != SDL_MOUSEMOTION) return 0;
+    g_menu_btn_over = inside(e->motion.x, e->motion.y);
+    return 1;
+}
+
+extern "C" void pvz2_sandbox_menu_button_draw(SDL_Window *window) {
+    using namespace pvz2native;
+    g_menu_btn_vis = 0.0f;
+    if (!window || !pvz2_game_on_main_menu()) return;
+    int ww = 0, wh = 0;
+    SDL_GL_GetDrawableSize(window, &ww, &wh);
+    if (ww <= 0 || wh <= 0) return;
+
+    GLint prev_program = 0, prev_fbo = 0, prev_viewport[4]{};
+    glGetIntegerv(GL_CURRENT_PROGRAM, &prev_program);
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prev_fbo);
+    glGetIntegerv(GL_VIEWPORT, prev_viewport);
+    glPushAttrib(GL_ALL_ATTRIB_BITS);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glReadBuffer(GL_BACK);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    g_menu_btn_vis = main_menu_light(ww, wh);
+    /* Ours is drawn over the finished frame: under a dialog it would sit on top, so it goes away instead. */
+    if (g_menu_btn_vis >= 0.7f) {
+        if (!g_menu_btn.id) g_menu_btn = load_bmp_rc(323);
+        if (!g_menu_btn_pressed.id) g_menu_btn_pressed = load_bmp_rc(324);
+        glUseProgram(0);
+        glViewport(0, 0, ww, wh);
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_CULL_FACE);
+        glDisable(GL_STENCIL_TEST);
+        glDisable(GL_SCISSOR_TEST);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glEnable(GL_TEXTURE_2D);
+        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+        glMatrixMode(GL_PROJECTION);
+        glPushMatrix();
+        glLoadIdentity();
+        glOrtho(0, (double)ww, (double)wh, 0, -1, 1);
+        glMatrixMode(GL_MODELVIEW);
+        glPushMatrix();
+        glLoadIdentity();
+        glMatrixMode(GL_TEXTURE);
+        glPushMatrix();
+        glLoadIdentity();
+
+        /* Pressed like the menu's own buttons: same size and place, the tile's shading turned over. */
+        const UIRect r = menu_btn_rect((float)ww, (float)wh);
+        const float c = g_menu_btn_vis;
+        glBindTexture(GL_TEXTURE_2D, (g_menu_btn_down && g_menu_btn_over ? g_menu_btn_pressed : g_menu_btn).id);
+        glColor4f(c, c, c, 1.0f);
+        glBegin(GL_QUADS);
+        glTexCoord2f(0, 0); glVertex2f(r.x, r.y);
+        glTexCoord2f(1, 0); glVertex2f(r.x + r.w, r.y);
+        glTexCoord2f(1, 1); glVertex2f(r.x + r.w, r.y + r.h);
+        glTexCoord2f(0, 1); glVertex2f(r.x, r.y + r.h);
+        glEnd();
+
+        glMatrixMode(GL_TEXTURE);
+        glPopMatrix();
+        glMatrixMode(GL_MODELVIEW);
+        glPopMatrix();
+        glMatrixMode(GL_PROJECTION);
+        glPopMatrix();
+    }
     glPopAttrib();
     glUseProgram(prev_program);
     glBindFramebuffer(GL_FRAMEBUFFER, prev_fbo);

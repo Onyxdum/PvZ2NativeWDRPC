@@ -948,6 +948,26 @@ void game_apply_late_patches(pvz2_elf_image_t *img) {
         }, "difficulty level mods");
     }
 
+    /* The sandbox's mold on 4.5.2, tile by tile. */
+    if (sym().patch.mold_place_cmp != 0) {
+        install_svc_at(img, sym().patch.mold_place_cmp, 0xe3500005u /* cmp r0, #5 */, "mold.place", [](GuestCall &call) {
+            const auto &p = sym().patch;
+            const std::uint32_t tile = (call.regs[5] - 0x174u) / 4u;
+            const bool skip = call.regs[0] == 5u || pvz2_sandbox_mold_at((int)(tile / 5u), (int)(tile % 5u)) == 0;
+            call.no_return();
+            call.regs[15] = call.img->so_base + (skip ? p.mold_place_skip : p.mold_place_cover);
+        }, "sandbox mold tiles");
+        install_svc_at(img, sym().patch.mold_plant_cmp, 0xe1510007u /* cmp r1, r7 */, "mold.plant", [](GuestCall &call) {
+            const auto &p = sym().patch;
+            const std::int32_t column = (std::int32_t)call.regs[1], first = (std::int32_t)call.regs[7];
+            const std::int32_t end = (std::int32_t)call.read32(call.regs[0] + 0x1cu);
+            const int listed = pvz2_sandbox_mold_at(column, (int)call.read32(call.regs[5] + 4u));
+            const bool refuse = listed >= 0 ? listed == 1 : (column >= first && column < end);
+            call.no_return();
+            call.regs[15] = call.img->so_base + (refuse ? p.mold_plant_refuse : p.mold_plant_allow);
+        }, "sandbox mold planting");
+    }
+
     /* Controller rumble from the game's own sounds: every sound event is played by name and the name is
      * hashed by Wwise's GetIDFromString first, so seeing the name is seeing the event. */
     if (sym().patch.wwise_id_from_string_fn != 0) {
