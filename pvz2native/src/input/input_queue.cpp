@@ -182,6 +182,29 @@ void pvz2_input_push_touch(int phase, int x, int y) {
     push(std::move(ev));
 }
 
+void pvz2_input_push_pickup_tap(int x, int y) {
+    static std::atomic<std::uint32_t> g_pickup_seq{1};
+    std::uint32_t seq = g_pickup_seq.fetch_add(1, std::memory_order_relaxed) & 0xFFFFu;
+    if (seq == 0) seq = g_pickup_seq.fetch_add(1, std::memory_order_relaxed) & 0xFFFFu;
+    const std::uint32_t id = 0x504B0000u | seq;
+
+    Event down;
+    down.kind = Event::Kind::Touch;
+    down.a = PVZ2_TOUCH_DOWN;
+    down.b = x;
+    down.c = y;
+    down.id = id;
+    push(std::move(down));
+
+    Event up;
+    up.kind = Event::Kind::Touch;
+    up.a = PVZ2_TOUCH_UP;
+    up.b = x;
+    up.c = y;
+    up.id = id;
+    push(std::move(up));
+}
+
 void pvz2_input_push_key(int android_keycode, int down) {
     Event ev;
     ev.kind = Event::Kind::Key;

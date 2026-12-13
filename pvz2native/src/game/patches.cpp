@@ -1048,6 +1048,35 @@ void game_apply_late_patches(pvz2_elf_image_t *img) {
         }, "WorldMap boss node unlock sequence fix");
     }
 
+    /* Gamepad auto-pickup sweep filter: prevent synthetic sun/coin pickup taps from firing or arming
+     * tappable plants (Banana Launcher, Coconut Cannon, Magnifying Grass, Strawburst, Missile Toe,
+     * Holly Barrier, Jack O' Lantern, Escape Root) or triggering railcarts, vases, and manual mowers. */
+    if (sym().patch.touch_dispatch_blx != 0) {
+        constexpr std::uint32_t kTouchDispatchBlx = 0xE12FFF32u; /* blx r2 */
+        install_svc_at(img, sym().patch.touch_dispatch_blx, kTouchDispatchBlx, "touch.dispatch.blx",
+                       [](GuestCall &call) {
+            const std::uint32_t entry = call.regs[0];
+            const std::uint32_t touch = call.regs[1];
+            const std::uint32_t ret_pc = call.img->so_base + sym().patch.touch_dispatch_blx + 4u;
+            if (call.in_bounds(touch, 8) && call.in_bounds(entry + 0x30u, 4)) {
+                const std::uint32_t id0 = call.read32(touch);
+                const std::uint32_t id1 = call.read32(touch + 4u);
+                if ((id0 & 0xFFFF0000u) == 0x504B0000u || (id1 & 0xFFFF0000u) == 0x504B0000u) {
+                    const std::uint32_t pri = call.read32(entry + 0x30u);
+                    if (pri == 1u || pri == 2u || pri == 3u || pri == 6u) {
+                        call.regs[0] = 0;
+                        call.no_return();
+                        call.regs[15] = ret_pc;
+                        return;
+                    }
+                }
+            }
+            call.regs[14] = ret_pc;
+            call.no_return();
+            call.regs[15] = call.regs[2];
+        }, "gamepad pickup sweep plant filter");
+    }
+
     /* Battlez names: the game carries a player's name as a number and builds the text key of one of its
      * own names from it here. For our numbers (Discord accounts, see joust_local.cpp) the result is the
      * Discord name itself -- plain text, which the game shows as it is. */

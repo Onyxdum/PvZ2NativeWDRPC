@@ -58,6 +58,10 @@ extern "C" {
  * (sub_9D9390, integer arithmetic -- these really are pixels, not floats). */
 void pvz2_input_push_touch(int phase, int x, int y);
 
+/* Atomic DOWN+UP tap tagged as a gamepad auto-pickup sweep (id 0x504Bxxxx) so
+ * TouchManager skips interactive plants/grid items while still collecting sun/coins. */
+void pvz2_input_push_pickup_tap(int x, int y);
+
 void pvz2_input_push_key(int android_keycode, int down);
 
 /* UTF-8, as SDL_TEXTINPUT delivers it. */

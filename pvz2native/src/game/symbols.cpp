@@ -218,6 +218,7 @@ const GameSymbols kVersions[] = {
             .nightshade_init_fn  = 0x61fa30, /* PlantNightshade::Init (push {r4, lr}) */
             .zomboss_node_init_reveal = { 0x8b3120, 0x8b31cc }, /* SetupZombossNodeState: ldr r1,[r0,#0x88] -> #0x8c */
             .unlock_seq_child_check   = 0x8c62a4, /* ActionUnlockNodesSequence: cmp r7,#1 before SetLocked */
+            .touch_dispatch_blx       = 0x33cc0c, /* TouchManager::DispatchTouch: blx r2 */
         },
         /* probe: the frame-gate field offsets are 9.6.1's; reading a 4.5.2 driver
          * at them printed plausible garbage, which is worse than printing
@@ -326,6 +327,7 @@ const GameSymbols kVersions[] = {
             .start_level_fn      = 0x604de8, /* called by CheatGameStartLevelCommand::startLevel (0x7e0afc) */
             .start_level_obj_got = 0x12e87b0,
             .start_level_kind    = 1,
+            .touch_dispatch_blx  = 0x5fbffc, /* TouchManager::DispatchTouch: blx r2 */
         },
         .fingerprint_draw_frame    = 0xE79F0000E59F0004ull, /* LDR R0,[PC,#4]; LDR R0,[PC,R0]     */
         .fingerprint_game_app_init = 0xE28DB01CE92D4FF0ull, /* PUSH {R4-R11,LR}; ADD R11,SP,#0x1C */

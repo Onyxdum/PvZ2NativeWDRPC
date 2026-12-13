@@ -308,6 +308,7 @@ private:
         float delay;
         int type; /* PVZ2_TOUCH_DOWN / _MOVE / _UP, or -1 for a whole tap */
         float nx, ny;
+        bool pickup = false;
     };
     std::vector<PendingTap> pending_taps_;
 
@@ -2763,8 +2764,12 @@ void GamepadModule::tick_pending_taps(float dt_sec) {
         int tx = 0, ty = 0;
         if (!map_norm_to_touch(t.nx, t.ny, &tx, &ty)) continue;
         if (t.type < 0) {
-            pvz2_input_push_touch(PVZ2_TOUCH_DOWN, tx, ty);
-            pvz2_input_push_touch(PVZ2_TOUCH_UP, tx, ty);
+            if (t.pickup) {
+                pvz2_input_push_pickup_tap(tx, ty);
+            } else {
+                pvz2_input_push_touch(PVZ2_TOUCH_DOWN, tx, ty);
+                pvz2_input_push_touch(PVZ2_TOUCH_UP, tx, ty);
+            }
         } else {
             pvz2_input_push_touch(t.type, tx, ty);
         }
@@ -2779,7 +2784,7 @@ void GamepadModule::sweep_tile_for_pickups() {
     grid_cell_norm(&cx, &cy);
     grid_tile_size_norm(&tw, &th);
     static const float kOff[5][2] = {{0, 0}, {-0.3f, -0.3f}, {0.3f, -0.3f}, {-0.3f, 0.3f}, {0.3f, 0.3f}};
-    for (const auto &o : kOff) queue_tap(0.0f, cx + o[0] * tw, cy + o[1] * th);
+    for (const auto &o : kOff) pending_taps_.push_back({0.0f, -1, cx + o[0] * tw, cy + o[1] * th, true});
 }
 
 void GamepadModule::grid_move(DpadDir dir) {

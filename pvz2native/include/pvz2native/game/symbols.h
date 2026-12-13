@@ -314,6 +314,11 @@ struct GameSymbols {
          * without the variant suffix ("active2" on Modern Day 32-34), skipping SetLocked() before the beam. */
         std::uint32_t zomboss_node_init_reveal[2];
         std::uint32_t unlock_seq_child_check;
+        /* TouchManager::DispatchTouch's `BLX r2` (0xE12FFF32) that invokes each registered board touch
+         * delegate (r0 = delegate entry with priority at +0x30, r1 = Sexy::Touch*). Hooked so gamepad
+         * auto-pickup sweeps (Touch.id 0x504Bxxxx) skip interactive plants/grid items (priorities 1, 2, 3, 6)
+         * while still collecting sun, coins, and plant food. */
+        std::uint32_t touch_dispatch_blx;
     } patch;
 
     /* Optional offsets used by diagnostics/guest_probe to diagnose blank frames
