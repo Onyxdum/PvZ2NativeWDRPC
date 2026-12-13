@@ -217,6 +217,8 @@ const GameSymbols kVersions[] = {
             .start_level_kind    = 2,
             .level_info_manager_fn = 0x425138,
             .level_info_get_fn     = 0x4251c4,
+            .credits_text_at       = 0x4ae148,
+            .credits_text_word     = 0xe28d0f66, /* add r0, sp, #0x198 */
             .mold_place_cmp        = 0x7dc6c8,
             .mold_place_skip       = 0x7dc8ac,
             .mold_place_cover      = 0x7dc6d0,
@@ -335,6 +337,8 @@ const GameSymbols kVersions[] = {
             .start_level_fn      = 0x604de8, /* called by CheatGameStartLevelCommand::startLevel (0x7e0afc) */
             .start_level_obj_got = 0x12e87b0,
             .start_level_kind    = 1,
+            .credits_text_at     = 0x7a8bb8,
+            .credits_text_word   = 0xe24b0c01, /* sub r0, fp, #0x100 */
             .touch_dispatch_blx  = 0x5fbffc, /* TouchManager::DispatchTouch: blx r2 */
         },
         .fingerprint_draw_frame    = 0xE79F0000E59F0004ull, /* LDR R0,[PC,#4]; LDR R0,[PC,R0]     */

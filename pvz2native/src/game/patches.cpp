@@ -17,6 +17,7 @@
 #include <pvz2native/input/gamepad.h>
 #include <pvz2native/input/input_queue.h>
 #include <pvz2native/credits_screen.h>
+#include <pvz2native/game/sponsors.h>
 #include <pvz2native/social_invite.h>
 #include <pvz2native/friends_screen.h>
 
@@ -946,6 +947,38 @@ void game_apply_late_patches(pvz2_elf_image_t *img) {
             call.no_return();
             call.regs[15] = call.img->so_base + sym().patch.rton_open_memory_fn + 4;
         }, "difficulty level mods");
+    }
+
+    /* The sponsors' section of the game's credits. The text has just been read into a Buffer: {vtable, begin, end,
+     * capacity, bits, read position, write position}, the last three counted in bits. It gets a longer copy,
+     * which the Buffer frees like its own. */
+    if (sym().patch.credits_text_at != 0) {
+        sponsors::start();
+        install_svc_at(img, sym().patch.credits_text_at, sym().patch.credits_text_word, "credits.text",
+                       [](GuestCall &call) {
+            const bool from_fp = sym().patch.credits_text_word == 0xe24b0c01u;
+            const std::uint32_t buf = from_fp ? call.regs[11] - 0x100u : call.regs[13] + 0x198u;
+            call.regs[0] = buf;
+            call.no_return();
+            call.regs[15] = call.img->so_base + sym().patch.credits_text_at + 4u;
+            if (!call.in_bounds(buf, 0x1c)) return;
+            const std::uint32_t begin = call.read32(buf + 4u), end = call.read32(buf + 8u);
+            if (begin == 0 || end <= begin || end - begin > (1u << 20) || !call.in_bounds(begin, end - begin)) return;
+            const char *text = static_cast<const char *>(call.ptr(begin, end - begin));
+            const std::string grown = sponsors::add_to_credits(std::string(text, end - begin));
+            if (grown.empty()) return;
+            const std::uint32_t size = (std::uint32_t)grown.size();
+            const std::uint32_t copy = call.rt->heap.alloc(size, call.lr());
+            if (copy == 0) return;
+            std::memcpy(call.ptr(copy, size), grown.data(), size);
+            call.write32(buf + 4u, copy);
+            call.write32(buf + 8u, copy + size);
+            call.write32(buf + 12u, copy + size);
+            call.write32(buf + 16u, size * 8u);
+            call.write32(buf + 24u, size * 8u);
+            call.rt->heap.free_ptr(begin, call.lr());
+            pvz2_log("[sponsors] section added to the credits (%u -> %u bytes)", end - begin, size);
+        }, "sponsors in the credits");
     }
 
     /* The sandbox's mold on 4.5.2, tile by tile. */

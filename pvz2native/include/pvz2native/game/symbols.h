@@ -311,6 +311,11 @@ struct GameSymbols {
          * The sandbox clears it so the level it starts is read again. 0 = not mapped. */
         std::uint32_t level_info_manager_fn;
         std::uint32_t level_info_get_fn;
+        /* In the credits screen's constructor, the instruction after PROPERTIES/CREDITS.TXT has been read into a
+         * Buffer on its stack; the instruction puts that Buffer's address in r0. `credits_text_word` is the
+         * instruction itself. Hooked to add the sponsors' section. 0 = not mapped. */
+        std::uint32_t credits_text_at;
+        std::uint32_t credits_text_word;
         /* 4.5.2 only: StarChallengePlantBeforeLine, so the sandbox can choose its tiles. In the loop that puts the
          * mold down: `cmp r0, #5` with r5 = 0x174 + 4 * (column * 5 + row), where a tile is skipped and where it
          * is covered. In the "can this be planted" check: `cmp r1, r7` with r5 -> {column, row}, where it is

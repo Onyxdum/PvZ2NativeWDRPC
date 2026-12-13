@@ -15,6 +15,7 @@ import shutil
 import struct
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -1221,13 +1222,61 @@ def menu_banner_view(index=None):
             "interval": cfg["interval"], "texts": cfg["texts"], "room": MENU_BANNER_TEXT_ROOM}
 
 
+# The sponsors shown in the game's credits: one name per line in cdn/sponsors.txt, written from the panel. Players
+# download it only when its hash in /cdn/index.txt changes.
+
+SPONSORS_FILE = "sponsors.txt"
+SPONSORS_MAX = 200
+SPONSOR_NAME_MAX = 40
+
+
+def sponsors_load():
+    try:
+        with open(os.path.join(CDN_DIR, SPONSORS_FILE), "r", encoding="utf-8") as f:
+            return [n for n in (line.strip() for line in f) if n]
+    except OSError:
+        return []
+
+
+def sponsors_save(names):
+    """Stores the list; returns the problems found (nothing is written if there are any)."""
+    if not isinstance(names, list) or len(names) > SPONSORS_MAX:
+        return ["La lista puede tener como mucho %d nombres." % SPONSORS_MAX]
+    clean, errors = [], []
+    for raw in names:
+        name = unicodedata.normalize("NFC", " ".join(str(raw).split()))
+        if not name or name in clean:
+            continue
+        if len(name) > SPONSOR_NAME_MAX:
+            errors.append("%s: máximo %d caracteres." % (name, SPONSOR_NAME_MAX))
+            continue
+        # The credits' tags are {THESE} and [THESE], ^ changes the colour, and the game's font is Latin only.
+        bad = sorted({c for c in name if c in "{}[]^" or not (" " <= c <= "~" or "\u00a1" <= c <= "\u00ff")})
+        if bad:
+            errors.append("%s: el juego no puede mostrar %s" % (name, " ".join(bad)))
+            continue
+        clean.append(name)
+    if errors:
+        return errors
+    path = os.path.join(CDN_DIR, SPONSORS_FILE)
+    if not clean:
+        if os.path.isfile(path):
+            os.remove(path)
+        return []
+    os.makedirs(CDN_DIR, exist_ok=True)
+    with open(path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(clean) + "\n")
+    os.replace(path + ".tmp", path)
+    return []
+
+
 def cdn_admin_list():
     index = cdn_index()
     try:
         originals = sorted(n[:-4] for n in os.listdir(os.path.join(CDN_DIR, "originales")) if n.endswith(".txt"))
     except OSError:
         originals = []
-    gen = set(events_load()["generated"]) | {NEWS_FILE}
+    gen = set(events_load()["generated"]) | {NEWS_FILE, SPONSORS_FILE}
     return {"files": [{"name": n, "size": s, "sha1": h, "managed": n in gen} for n, (s, h) in index.items()],
             "originals": originals, "images": cdn_images(),
             "menuBanner": menu_banner_view(index)}
@@ -2609,7 +2658,7 @@ button.x{background:none;border:0;color:var(--bad);cursor:pointer;font:inherit}
 </style></head><body>
 <header><h1>Panel PvZ2Native</h1><span class="mut" id="who"></span>
 <input id="key" type="password" placeholder="Clave de admin" autocomplete="current-password"><label class="mut" id="rememberL"><input type="checkbox" id="remember" checked> Recordar en este navegador</label><button class="s" id="login">Entrar</button><button class="s" id="logout" style="display:none">Salir</button></header>
-<nav id="tabs"><button data-t="ev" class="on">Eventos de temporada</button><button data-t="bz">Batallaz</button><button data-t="nw">Noticias del menú</button><button data-t="cdn">Archivos CDN</button></nav>
+<nav id="tabs"><button data-t="ev" class="on">Eventos de temporada</button><button data-t="bz">Batallaz</button><button data-t="nw">Noticias del menú</button><button data-t="sp">Patrocinadores</button><button data-t="cdn">Archivos CDN</button></nav>
 <main>
 <div id="gate" class="card">Escribe la clave de admin (el archivo <code>_admin_key</code> del servidor) y pulsa Entrar.</div>
 
@@ -2667,6 +2716,13 @@ button.x{background:none;border:0;color:var(--bad);cursor:pointer;font:inherit}
  <div class="row"><button class="s" id="nwadd">+ Añadir noticia</button><button class="b" id="nwsave">Guardar noticias</button></div><div id="nwmsg" class="msg"></div></div>
 </section>
 
+<section id="sp">
+ <div class="card"><h2>Patrocinadores en los créditos del juego</h2>
+ <div class="mut">Un nombre por línea, en el orden en que deben salir. Aparecen al principio de los créditos (4.5.2 y 6.6.1). Pon solo a quien haya dicho que quiere salir, con el nombre que elija. Lista vacía = la sección no aparece.</div>
+ <textarea id="spnames" spellcheck="false" style="margin-top:10px;min-height:220px"></textarea>
+ <div class="row" style="margin-top:8px"><button class="b" id="spsave">Guardar patrocinadores</button><span class="mut" id="spcount"></span></div><div id="spmsg" class="msg"></div></div>
+</section>
+
 <section id="cdn">
  <div class="card"><h2>Archivos que el servidor sirve en lugar del OBB</h2><div class="scroll"><table id="cdntab"></table></div>
  <div class="mut">"Automático" = lo escribe el panel (eventos, noticias); si lo editas aquí, el panel lo sobrescribirá en el próximo cambio.</div></div>
@@ -2694,7 +2750,7 @@ $("#logout").onclick=()=>{forgetKey();location.reload()};
 async function load(){const [c,j]=await api("/admin/api/state");if(!j.ok){$("#gate").textContent=(j.errors||["Error"]).join(" ");$("#gate").style.display="";return}
  S=j;$("#gate").style.display="none";$("#key").style.display="none";$("#login").style.display="none";$("#rememberL").style.display="none";$("#logout").style.display="";$("#who").textContent="Conectado";
  const t=document.querySelector("#tabs button.on").dataset.t;document.querySelectorAll("section").forEach(s=>s.classList.toggle("on",s.id==t));
- renderEvents();renderBz();renderNews();renderCdn()}
+ renderEvents();renderBz();renderNews();renderSp();renderCdn()}
 // ---- events
 const verLabel=v=>v=="6.6"?"6.6.1":"4.5.2";
 function holidayOptions(){const vs=[];if($("#v66").checked)vs.push("6.6");if($("#v45").checked)vs.push("4.5");const H=S.events.holidays;
@@ -2804,6 +2860,12 @@ $("#nwrelsave").onclick=async()=>{const [c,j]=await api("/admin/api/news",{metho
  msg("#nwmsg",j,"Noticias de las versiones actualizadas.");if(j.ok){S.news=j.news;S.newsReleases=j.releases;renderNews();renderCdnSoon()}};
 $("#nwsave").onclick=async()=>{const news=[...document.querySelectorAll("#nwrows .card")].map(d=>({date:d.querySelector(".nd").value,icon:d.querySelector(".ni").value,es:d.querySelector(".ne").value,en:d.querySelector(".nn").value,banner:d.querySelector(".nb").value}));
  const [c,j]=await api("/admin/api/news",{method:"POST",body:JSON.stringify({news})});msg("#nwmsg",j,"Noticias guardadas.");if(j.ok){S.news=j.news;S.newsReleases=j.releases;renderNews();renderCdnSoon()}};
+// ---- sponsors
+const spNames=()=>$("#spnames").value.split("\n").map(x=>x.trim()).filter(Boolean);
+function spCount(){const n=spNames().length;$("#spcount").textContent=n==1?"1 nombre":n+" nombres"}
+function renderSp(){$("#spnames").value=(S.sponsors||[]).join("\n");spCount()}
+$("#spnames").oninput=spCount;
+$("#spsave").onclick=async()=>{const [c,j]=await api("/admin/api/sponsors",{method:"POST",body:JSON.stringify({names:spNames()})});msg("#spmsg",j,"Guardado: los jugadores lo verán la próxima vez que abran el juego.");if(j.ok){S.sponsors=j.sponsors;renderSp();renderCdnSoon()}};
 // ---- cdn
 async function renderCdnSoon(){const [c,j]=await api("/admin/api/state");if(j.ok){S.cdn=j.cdn;renderCdn()}}
 function renderCdn(){const C=S.cdn;$("#cdntab").innerHTML="<tr><th>Archivo</th><th>Tamaño</th><th></th><th></th></tr>"+(C.files.length?C.files.map(f=>"<tr><td>"+esc(f.name)+"</td><td>"+(f.size/1024).toFixed(1)+" KB</td><td>"+(f.managed?'<span class="pill">automático</span>':"")+'</td><td><button class="s" data-open="'+esc(f.name)+'">Abrir</button> <button class="x" data-rm="'+esc(f.name)+'">Borrar</button></td></tr>').join(""):'<tr><td colspan="4" class="mut">Ninguno: el juego usa los del OBB.</td></tr>');
@@ -3010,6 +3072,16 @@ class SaveHandler(BaseHTTPRequestHandler):
                 self._send_json(413, {"ok": False, "errors": ["too big"]})
                 return
             raw = self.rfile.read(length) if length else b""
+            if what == "sponsors":
+                try:
+                    names = json.loads(raw.decode("utf-8") or "{}").get("names")
+                except (ValueError, AttributeError):
+                    names = None
+                with EVENTS_LOCK:
+                    errors = sponsors_save(names)
+                    out = {"ok": not errors, "errors": errors, "sponsors": sponsors_load()}
+                self._send_json(400 if errors else 200, out)
+                return
             if what == "menu-banner" or what.startswith("menu-banner-"):
                 # The main menu banner (both versions): pictures shown in turn plus the two lines of text; the
                 # port reads cdn/menu_banner.txt and the pictures it lists.
@@ -3324,7 +3396,7 @@ class SaveHandler(BaseHTTPRequestHandler):
                 with EVENTS_LOCK:
                     nv = news_view()
                     out = {"ok": True, "events": events_view(), "news": nv["news"], "newsReleases": nv["releases"],
-                           "cdn": cdn_admin_list()}
+                           "cdn": cdn_admin_list(), "sponsors": sponsors_load()}
                 with JOUST_LOCK:
                     out["battlez"] = joust_schedule_view(JOUST_SCHEDULE)
                 self._send_json(200, out)
