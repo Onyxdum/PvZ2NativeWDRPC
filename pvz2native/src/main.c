@@ -1653,12 +1653,6 @@ static void handle_sdl_event(const SDL_Event *e) {
                e->key.repeat == 0) {
         /* A Discord "Ask to Join" request (presence.cpp): F7 accepts, F8 declines. */
         pvz2_presence_answer_join(e->key.keysym.sym == SDLK_F7);
-    } else if (e->type == SDL_KEYDOWN && e->key.keysym.sym == SDLK_F9 && e->key.repeat == 0) {
-        if (pvz2_sandbox_ui_is_open()) {
-            pvz2_sandbox_ui_close();
-        } else {
-            pvz2_sandbox_ui_open();
-        }
     } else if (e->type == SDL_WINDOWEVENT) {
         if (e->window.event == SDL_WINDOWEVENT_SIZE_CHANGED ||
             e->window.event == SDL_WINDOWEVENT_RESIZED) {
@@ -2364,7 +2358,7 @@ int main(int argc, char **argv) {
             achievements_draw(window);
             /* Friends list (the world map's envelope button); also starts its status worker */
             friends_screen_draw(window);
-            /* Sandbox mode setup overlay (F9 on World Map) */
+            /* Sandbox mode setup overlay */
             if (pvz2_sandbox_ui_is_open()) pvz2_sandbox_ui_draw(window);
             /* Credits roll overlay on top of everything */
             if (credits_screen_is_open()) credits_screen_draw(window);

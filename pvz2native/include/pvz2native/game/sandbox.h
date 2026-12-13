@@ -25,7 +25,7 @@ int pvz2_sandbox_level_name(char *out, int cap);
  * 1 = mold on this tile, 0 = none, -1 = the level names no tiles (the game decides). */
 int pvz2_sandbox_mold_at(int column, int row);
 
-/* Native Sandbox configuration overlay (toggled with F9 on the World Map). */
+/* Native Sandbox configuration overlay, opened from the main menu's button or from Settings. */
 void pvz2_sandbox_ui_open(void);
 void pvz2_sandbox_ui_close(void);
 int  pvz2_sandbox_ui_is_open(void);

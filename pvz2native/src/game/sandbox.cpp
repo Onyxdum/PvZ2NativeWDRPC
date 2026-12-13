@@ -686,7 +686,7 @@ struct SandboxStrings {
 };
 
 static const SandboxStrings kStrEN = {
-    "Sandbox Mode", "Configure a test level or load any PvZ2 .json level (F9)",
+    "Sandbox Mode", "Configure a test level or load any PvZ2 .json level",
     "World", "Mode", "Normal", "Last Stand", "Starting Sun", "Plant Food", "Lawnmowers", "On", "Off",
     "Zombies", "Classic", "Gargantuars", "Horde", "Target Dummy", "Waves",
     "Custom .json Level", "Load .json Level...", "Unload .json Level", "(Built-in Sandbox)",
@@ -694,7 +694,7 @@ static const SandboxStrings kStrEN = {
     "Invalid PvZ2 level JSON", "Loaded: ", "Visual Editor (Web)"
 };
 static const SandboxStrings kStrES = {
-    "Modo Sandbox", "Configura un nivel de prueba o carga cualquier nivel .json de PvZ2 (F9)",
+    "Modo Sandbox", "Configura un nivel de prueba o carga cualquier nivel .json de PvZ2",
     "Mundo", "Modo", "Normal", "El último batallón", "Sol inicial", "Nutrientes", "Cortadoras de césped", "Sí", "No",
     "Zombis", "Clásico", "Zombisteins", "Horda", "Zombi básico de prueba", "Oleadas",
     "Nivel .json propio", "Cargar nivel .json...", "Quitar nivel .json", "(Sandbox integrado)",
@@ -702,7 +702,7 @@ static const SandboxStrings kStrES = {
     "Archivo JSON de nivel no válido", "Cargado: ", "Editor Visual (Web)"
 };
 static const SandboxStrings kStrFR = {
-    "Mode Sandbox", "Configure un niveau de test ou charge un niveau .json PvZ2 (F9)",
+    "Mode Sandbox", "Configure un niveau de test ou charge un niveau .json PvZ2",
     "Monde", "Mode", "Normal", "Dernier rempart", "Soleil initial", "Engrais", "Tondeuses à gazon", "Oui", "Non",
     "Zombies", "Classique", "Gargantuas", "Horde", "Cible de test", "Vagues",
     "Niveau .json", "Charger un niveau .json...", "Retirer le niveau .json", "(Sandbox intégré)",
@@ -710,7 +710,7 @@ static const SandboxStrings kStrFR = {
     "Fichier JSON de niveau invalide", "Chargé : ", "Éditeur Visuel (Web)"
 };
 static const SandboxStrings kStrDE = {
-    "Sandbox-Modus", "Testlevel konfigurieren oder PvZ2-.json-Level laden (F9)",
+    "Sandbox-Modus", "Testlevel konfigurieren oder PvZ2-.json-Level laden",
     "Welt", "Modus", "Normal", "Das letzte Gefecht", "Start-Sonne", "Spezialdünger", "Rasenmäher", "An", "Aus",
     "Zombies", "Klassisch", "Gargantuas", "Horde", "Test-Zombie", "Wellen",
     "Eigenes .json-Level", ".json-Level laden...", ".json-Level entfernen", "(Eingebaute Sandbox)",
@@ -718,7 +718,7 @@ static const SandboxStrings kStrDE = {
     "Ungültige PvZ2-Level-JSON", "Geladen: ", "Visueller Editor (Web)"
 };
 static const SandboxStrings kStrPT = {
-    "Modo Sandbox", "Configure um nível de teste ou carregue qualquer nível .json do PvZ2 (F9)",
+    "Modo Sandbox", "Configure um nível de teste ou carregue qualquer nível .json do PvZ2",
     "Mundo", "Modo", "Normal", "Última Defesa", "Sol inicial", "Adubo", "Cortadores de grama", "Sim", "Não",
     "Zumbis", "Clássico", "Zumbis Devoradores", "Horda", "Zumbi de teste", "Ondas",
     "Nível .json próprio", "Carregar nível .json...", "Remover nível .json", "(Sandbox integrado)",
@@ -726,7 +726,7 @@ static const SandboxStrings kStrPT = {
     "Arquivo JSON de nível inválido", "Carregado: ", "Editor Visual (Web)"
 };
 static const SandboxStrings kStrIT = {
-    "Modalità Sandbox", "Configura un livello di prova o carica un livello .json di PvZ2 (F9)",
+    "Modalità Sandbox", "Configura un livello di prova o carica un livello .json di PvZ2",
     "Mondo", "Modalità", "Normale", "Resistenza estrema", "Sole iniziale", "Ricostituente", "Tosaerba", "Sì", "No",
     "Zombi", "Classico", "Zombi orchi", "Orda", "Zombi di prova", "Ondate",
     "Livello .json", "Carica livello .json...", "Rimuovi livello .json", "(Sandbox integrata)",
@@ -1106,8 +1106,8 @@ void handle_http_client(SbSocket c) {
             send_http_resp(c, 403, "Forbidden", "text/html; charset=utf-8",
                            "<!DOCTYPE html><meta charset=utf-8><title>Sandbox Editor</title>"
                            "<p style=\"font:16px system-ui;margin:40px\">Open the editor from the game: "
-                           "F9 on the world map, then <b>Visual Editor</b>.<br>"
-                           "Abre el editor desde el juego: F9 en el mapa y luego <b>Editor visual</b>.</p>");
+                           "the Sandbox button on the main menu, then <b>Visual Editor</b>.<br>"
+                           "Abre el editor desde el juego: el botón del Sandbox en el menú principal y luego <b>Editor visual</b>.</p>");
             return;
         }
         /* The page speaks the game's language: it reads <html lang>, set here from the game's locale. */
@@ -2178,7 +2178,7 @@ extern "C" int pvz2_sandbox_ui_handle_event(const SDL_Event *e, SDL_Window *wind
     if (e->type == SDL_KEYDOWN && e->key.repeat == 0) {
         const SDL_Keycode k = e->key.keysym.sym;
         const int nrows = pvz2native::current_row_count();
-        if (k == SDLK_ESCAPE || k == SDLK_F9) {
+        if (k == SDLK_ESCAPE) {
             pvz2_sandbox_ui_close();
             return 1;
         }

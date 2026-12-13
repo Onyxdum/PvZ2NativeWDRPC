@@ -2138,7 +2138,7 @@ static void draw_toast(float win_w, float win_h) {
 	}
 }
 
-/* The Settings row that opens the Sandbox panel (also on F9). */
+/* The Settings row that opens the Sandbox panel. */
 static const char *sandbox_row_text(const char *locale) {
 	if (strncmp(locale, "es", 2) == 0) return "Modo Sandbox";
 	if (strncmp(locale, "fr", 2) == 0) return "Mode Sandbox";
