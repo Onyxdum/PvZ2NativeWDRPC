@@ -39,6 +39,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <regex>
 #include <random>
 #include <sstream>
 #include <string>
@@ -53,9 +54,16 @@ namespace {
  * Runtime state (shared between UI thread and guest tick)
  * ========================================================================= */
 std::mutex g_mu;
-std::string g_requested;              /* template level to start (e.g. "egypt2") */
+std::string g_requested;              /* template level to start (kTemplateLevel) */
+
+/* The level the game is told to start; its file is swapped for the sandbox's as it is read. MODERN7_DEMO is in
+ * both OBBs and on no world map, so playing it never needs a world unlocked and never counts as a campaign
+ * level (it used to be egypt2, Ancient Egypt day 2). Not an LOD_ level either: those are the daily-event
+ * (pinata) levels. */
+constexpr const char kTemplateLevel[] = "modern7_demo";
 std::string g_level_name;             /* display name of the current sandbox level (for Discord RPC) */
 std::vector<std::uint8_t> g_level_rton; /* generated or imported RTON for the next sandbox level */
+std::vector<std::string> g_dialogue[2];  /* the level's intro and outro lines (see sandbox_dialogue_line) */
 std::atomic<bool> g_active{false};
 std::atomic<bool> g_ui_open{false};
 
@@ -862,6 +870,20 @@ std::uint64_t mold_tiles_of(const std::string &json) {
     return mask;
 }
 
+/* The intro and outro lines a level file carries (see sandbox_dialogue_line). Call with g_mu held. */
+void remember_dialogue(const std::vector<std::uint8_t> &rton) {
+    static const char *const kKeys[2] = {"SandboxIntroLines", "SandboxOutroLines"};
+    RtonNode root;
+    const bool ok = rton_parse(rton, root);
+    for (int k = 0; k < 2; ++k) {
+        g_dialogue[k].clear();
+        const RtonNode *lines = ok ? root.find(kKeys[k]) : nullptr;
+        if (lines == nullptr || lines->kind != RtonNode::Arr) continue;
+        for (const RtonNode &l : lines->a)
+            if (l.kind == RtonNode::Str && !l.s.empty() && g_dialogue[k].size() < 60) g_dialogue[k].push_back(l.s);
+    }
+}
+
 void launch_sandbox_level() {
     const SandboxStrings *S = sb_strings();
     if (!can_request_level()) {
@@ -881,9 +903,10 @@ void launch_sandbox_level() {
     g_mold.store(mold_tiles_of(json));
     {
         std::lock_guard<std::mutex> lk(g_mu);
+        remember_dialogue(rton);
         g_level_rton = std::move(rton);
         g_level_name = lvl_name;
-        g_requested = "egypt2";
+        g_requested = kTemplateLevel;
         note_request();
     }
     pvz2_log("[sandbox] queued %s (%zu RTON bytes)",
@@ -1244,9 +1267,10 @@ void handle_http_client(SbSocket c) {
         g_mold.store(mold_tiles_of(body));
         {
             std::lock_guard<std::mutex> lk(g_mu);
+            remember_dialogue(rton);
             g_level_rton = std::move(rton);
             g_level_name = lvl_name;
-            g_requested = "egypt2";
+            g_requested = kTemplateLevel;
             note_request();
         }
         g_ui_open.store(false, std::memory_order_release);
@@ -2016,9 +2040,43 @@ void refresh_level_info(pvz2_elf_image_t *img, GuestRuntime *rt, std::uint32_t n
 std::string g_level_started;
 std::uint32_t g_guest_level_name = 0;
 
+/* A sandbox level may only reward coins (the usual bag, the big one) or nothing. Any other reward -- a plant, an
+ * upgrade, a note, a trophy, a pinata -- would change the player's save for good, so its keys are renamed: the
+ * game ignores keys it does not know and the level then gives its usual bag of coins. The game reads the
+ * first-win reward on every win, and the replay reward of no level here, so the replay keys always go. */
+void replace_all(std::string &s, const std::string &from, const std::string &to) {
+    for (std::size_t at = s.find(from); at != std::string::npos; at = s.find(from, at + to.size()))
+        s.replace(at, from.size(), to);
+}
+
+std::string with_safe_rewards(std::string json) {
+    static const std::regex kValue(R"re("(FirstRewardType|FirstRewardParam)"\s*:\s*"([^"\\]*)")re");
+    std::size_t keys = 0, safe_values = 0;
+    for (std::size_t at = json.find("\"FirstReward"); at != std::string::npos; at = json.find("\"FirstReward", at + 1)) {
+        if (json.compare(at, 17, "\"FirstRewardType\"") == 0 || json.compare(at, 18, "\"FirstRewardParam\"") == 0) ++keys;
+    }
+    for (std::sregex_iterator it(json.begin(), json.end(), kValue), end; it != end; ++it) {
+        std::string v = (*it)[2];
+        for (char &c : v) c = (char)std::tolower((unsigned char)c);
+        const bool ok = (*it)[1] == "FirstRewardType"
+                            ? v == "none"
+                            : (v.empty() || v == "none" || v == "moneybag" || v == "big_moneybag");
+        if (ok) ++safe_values;
+    }
+    if (keys != safe_values) {
+        pvz2_log("[sandbox] level reward dropped (only coins or no reward are allowed)");
+        replace_all(json, "\"FirstRewardType\"", "\"SandboxDroppedFirstRewardType\"");
+        replace_all(json, "\"FirstRewardParam\"", "\"SandboxDroppedFirstRewardParam\"");
+    }
+    replace_all(json, "\"ReplayRewardType\"", "\"SandboxDroppedReplayRewardType\"");
+    replace_all(json, "\"ReplayRewardParam\"", "\"SandboxDroppedReplayRewardParam\"");
+    return json;
+}
+
 }  // namespace
 
-std::vector<std::uint8_t> sandbox_json_to_rton(const std::string &json, std::string *err_out) {
+std::vector<std::uint8_t> sandbox_json_to_rton(const std::string &json_in, std::string *err_out) {
+    const std::string json = with_safe_rewards(json_in);
     JsonToRton p;
     p.src = json.data();
     p.len = json.size();
@@ -2044,6 +2102,26 @@ std::vector<std::uint8_t> sandbox_pending_level_rton() {
     if (!g_active.load(std::memory_order_acquire)) return {};
     std::lock_guard<std::mutex> lk(g_mu);
     return g_level_rton;
+}
+
+bool sandbox_dialogue_line(const std::string &key, std::string &text) {
+    static const char kIntro[] = "NARRATIVE_PVZ2SANDBOX_INTRO", kOutro[] = "NARRATIVE_PVZ2SANDBOX_OUTRO";
+    int which = -1;
+    std::size_t at = 0;
+    if (key.compare(0, sizeof(kIntro) - 1, kIntro) == 0) which = 0, at = sizeof(kIntro) - 1;
+    else if (key.compare(0, sizeof(kOutro) - 1, kOutro) == 0) which = 1, at = sizeof(kOutro) - 1;
+    if (which < 0 || !g_active.load(std::memory_order_acquire)) return false;
+    if (at < key.size() && key[at] == '_') ++at;
+    if (at >= key.size() || key.size() - at > 3) return false;
+    int n = 0;
+    for (; at < key.size(); ++at) {
+        if (key[at] < '0' || key[at] > '9') return false;
+        n = n * 10 + (key[at] - '0');
+    }
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (n < 1 || (std::size_t)n > g_dialogue[which].size()) return false;
+    text = g_dialogue[which][n - 1];
+    return true;
 }
 
 void sandbox_tick(pvz2_elf_image_t *img, GuestRuntime *rt) {

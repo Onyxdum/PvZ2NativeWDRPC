@@ -377,6 +377,74 @@ void emulate_push(GuestCall &c, std::initializer_list<int> regs, std::uint32_t s
     c.regs[13] = sp;
 }
 
+/* emulate_push for a `PUSH {regs, lr}` given as its instruction word. */
+void emulate_push_word(GuestCall &c, std::uint32_t push, std::uint32_t saved_lr) {
+    const std::uint32_t count = (std::uint32_t)__builtin_popcount(push & 0x3fffu);
+    const std::uint32_t sp = c.sp() - 4 * (count + 1);
+    std::uint32_t slot = sp;
+    for (int r = 0; r < 14; ++r) {
+        if ((push >> r) & 1u) {
+            c.write32(slot, c.regs[r]);
+            slot += 4;
+        }
+    }
+    c.write32(slot, saved_lr);
+    c.regs[13] = sp;
+}
+
+/* A guest libc++ wide string (32-bit characters) {short: size*2 in byte 0, text at +4 | long: cap|1, size, data},
+ * as ASCII, when it is at most `max` characters long and all of them are ASCII; false otherwise. */
+bool guest_wstring_ascii(GuestCall &c, std::uint32_t str, std::size_t max, std::string &out) {
+    if (!c.in_bounds(str, 12)) return false;
+    const std::uint32_t head = c.read32(str);
+    const bool is_long = (head & 1u) != 0;
+    const std::uint32_t size = is_long ? c.read32(str + 4u) : ((head & 0xffu) >> 1);
+    const std::uint32_t data = is_long ? c.read32(str + 8u) : str + 4u;
+    if (size > max || !c.in_bounds(data, size * 4u)) return false;
+    out.clear();
+    for (std::uint32_t i = 0; i < size; ++i) {
+        const std::uint32_t ch = c.read32(data + i * 4u);
+        if (ch == 0 || ch > 0x7f) return false;
+        out.push_back((char)ch);
+    }
+    return true;
+}
+
+/* Writes UTF-8 `text` to the guest wide string at `out`, always in the long form {capacity|1, size, data} (the
+ * short form holds one character), in a buffer the game frees with operator delete. */
+bool write_guest_wstring(GuestCall &c, std::uint32_t out, const std::string &text) {
+    std::vector<std::uint32_t> wide;
+    for (std::size_t i = 0; i < text.size();) {
+        const unsigned char ch = (unsigned char)text[i];
+        std::uint32_t cp = ch;
+        int extra = 0;
+        if (ch >= 0xF0) { cp = ch & 0x07; extra = 3; }
+        else if (ch >= 0xE0) { cp = ch & 0x0F; extra = 2; }
+        else if (ch >= 0xC0) { cp = ch & 0x1F; extra = 1; }
+        ++i;
+        for (int k = 0; k < extra && i < text.size(); ++k, ++i) cp = (cp << 6) | ((unsigned char)text[i] & 0x3F);
+        wide.push_back(cp);
+    }
+    const std::uint32_t n = (std::uint32_t)wide.size();
+    const std::uint32_t cap = (n + 4) & ~3u;
+    const std::uint32_t data = c.rt->heap.alloc(cap * 4, c.lr());
+    if (data == 0) return false;
+    for (std::uint32_t i = 0; i < n; ++i) c.write32(data + i * 4, wide[i]);
+    c.write32(data + n * 4, 0);
+    c.write32(out, cap | 1u);
+    c.write32(out + 4, n);
+    c.write32(out + 8, data);
+    return true;
+}
+
+/* A text key ("[KEY]") the sandbox answers: one of its level's dialogue lines. */
+bool sandbox_text_for_key(GuestCall &c, std::uint32_t key, std::string &text) {
+    if (!pvz2_sandbox_active()) return false;
+    std::string k;
+    if (!guest_wstring_ascii(c, key, 48, k) || k.size() < 3 || k.front() != '[' || k.back() != ']') return false;
+    return sandbox_dialogue_line(k.substr(1, k.size() - 2), text);
+}
+
 /* Rewrites one `BL <online?>` into `MOV R0, #1`, i.e. makes that one call site
  * read "connected" without changing what the callee returns to anyone else.
  * Refuses -- loudly -- if the instruction is not the BL the table promised,
@@ -979,6 +1047,34 @@ void game_apply_late_patches(pvz2_elf_image_t *img) {
             call.rt->heap.free_ptr(begin, call.lr());
             pvz2_log("[sponsors] section added to the credits (%u -> %u bytes)", end - begin, size);
         }, "sponsors in the credits");
+    }
+
+    /* The sandbox's dialogues: its level names its own narratives, whose lines are text keys the game's table does
+     * not have; the sandbox answers them (sandbox_dialogue_line). Every other key goes to the game. */
+    if (sym().patch.text_exists_fn != 0 && sym().patch.text_translate_fn != 0) {
+        install_svc_at(img, sym().patch.text_exists_fn, sym().patch.text_exists_push, "text.exists",
+                       [](GuestCall &call) {
+            std::string text;
+            if (sandbox_text_for_key(call, call.regs[0], text)) {
+                call.set_result(1);
+                return;
+            }
+            emulate_push_word(call, sym().patch.text_exists_push, call.lr());
+            call.no_return();
+            call.regs[15] = call.img->so_base + sym().patch.text_exists_fn + 4u;
+        }, "sandbox dialogue lines (exists)");
+        install_svc_at(img, sym().patch.text_translate_fn, sym().patch.text_translate_push, "text.translate",
+                       [](GuestCall &call) {
+            std::string text;
+            const std::uint32_t out = call.regs[0];
+            if (sandbox_text_for_key(call, call.regs[1], text) && write_guest_wstring(call, out, text)) {
+                call.set_result(out);
+                return;
+            }
+            emulate_push_word(call, sym().patch.text_translate_push, call.lr());
+            call.no_return();
+            call.regs[15] = call.img->so_base + sym().patch.text_translate_fn + 4u;
+        }, "sandbox dialogue lines (text)");
     }
 
     /* The sandbox's mold on 4.5.2, tile by tile. */

@@ -316,6 +316,12 @@ struct GameSymbols {
          * instruction itself. Hooked to add the sponsors' section. 0 = not mapped. */
         std::uint32_t credits_text_at;
         std::uint32_t credits_text_word;
+        /* The game's text table: exists(const wstring &key) -> bool, and translate(wstring *out, const wstring &key).
+         * Both take "[KEY]" (anything else is not a key: exists says no, translate copies it). Dialogue lines are
+         * looked up as "[NARRATIVE_<narrative><n>]" -- checked with exists, then translated -- so the sandbox
+         * answers its own levels' lines here. `*_push` is each function's first instruction. 0 = not mapped. */
+        std::uint32_t text_exists_fn, text_exists_push;
+        std::uint32_t text_translate_fn, text_translate_push;
         /* 4.5.2 only: StarChallengePlantBeforeLine, so the sandbox can choose its tiles. In the loop that puts the
          * mold down: `cmp r0, #5` with r5 = 0x174 + 4 * (column * 5 + row), where a tile is skipped and where it
          * is covered. In the "can this be planted" check: `cmp r1, r7` with r5 -> {column, row}, where it is

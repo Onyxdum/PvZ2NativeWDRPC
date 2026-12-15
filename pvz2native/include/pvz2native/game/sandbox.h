@@ -59,6 +59,12 @@ std::vector<std::uint8_t> sandbox_json_to_rton(const std::string &json, std::str
 /* Returns the current Sandbox level RTON to substitute in rton_open_memory_fn, or empty if none. */
 std::vector<std::uint8_t> sandbox_pending_level_rton();
 
+/* While a sandbox level runs: the text of one of its dialogue lines, `key` being the game's text key without the
+ * brackets ("NARRATIVE_PVZ2SANDBOX_INTRO_2"). The level file names the narratives PVZ2SANDBOX_INTRO / _OUTRO and
+ * carries their lines in LevelDefinition's SandboxIntroLines / SandboxOutroLines (UTF-8, with the game's own
+ * tags: {NPC_ENTER:crazydave}{SAY:winnie}...). False for any other key. */
+bool sandbox_dialogue_line(const std::string &key, std::string &text);
+
 }  // namespace pvz2native
 #endif
 
