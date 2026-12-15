@@ -296,15 +296,12 @@ struct GameSymbols {
          * at +0xac. The game saves this object on its own a little later. 0 = not known for this build. */
         std::uint32_t player_info_vtable;
         std::uint32_t player_info_vtable2;
-        /* Start a level by its name, as the game's own CheatGameStartLevelCommand and "level of the day" do
-         * (used by the sandbox). `start_level_obj_got` is the GOT slot of the object it is called on (deref
-         * twice, like lawn_app_got); `start_level_kind` the signature:
-         *   1 = 6.6.1 fn(obj, const std::string &name, bool 1)
-         *   2 = 4.5.2 fn(obj, const std::string &name, 0, 1, 1, 1)   (last two on the stack)
+        /* Start a level by its name, or go on with it when the player has a saved board of it ("Save and exit"),
+         * as the world map does (used by the sandbox): fn(obj, const std::string &name, int source = 1).
+         * `start_level_obj_got` is the GOT slot of the object it is called on (deref twice, like lawn_app_got).
          * 0 = not mapped. */
         std::uint32_t start_level_fn;
         std::uint32_t start_level_obj_got;
-        std::uint32_t start_level_kind;
         /* 4.5.2 only: the game keeps a summary of each level (title, objectives shown at its start), read from
          * the level file once. `level_info_manager_fn` returns its owner, `level_info_get_fn` is
          * fn(owner, const std::string &level, bool load) -> summary; the byte at +0x18 says it was loaded.

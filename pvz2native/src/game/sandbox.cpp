@@ -2036,6 +2036,76 @@ void refresh_level_info(pvz2_elf_image_t *img, GuestRuntime *rt, std::uint32_t n
     runtime::call_guest_quiet_args(img, rt, p.level_info_get_fn, args, 3);
 }
 
+/* ---- Saved boards ----
+ * "Save and exit" in the game's pause menu leaves the board in userdata/save/<player>_<level>/, and starting that
+ * level goes on from it. Every sandbox level runs under the same level name, so each one's board waits in
+ * userdata/sandbox/saves/<hash of the level>/ and is only in the game's folder while its level is being played:
+ * otherwise a level would go on with the board of another. A level that was edited is a different level. */
+constexpr const char kBoardOwnerFile[] = "current.txt"; /* whose board is in the game's folder */
+
+std::uint64_t level_key(const std::vector<std::uint8_t> &rton) {
+    std::uint64_t h = 1469598103934665603ull;
+    for (const std::uint8_t b : rton) h = (h ^ b) * 1099511628211ull;
+    return h;
+}
+
+/* The sandbox's board folders in the game's save folder (one per player profile). */
+std::vector<std::filesystem::path> game_board_dirs() {
+    std::vector<std::filesystem::path> out;
+    const std::string tail = std::string("_") + kTemplateLevel;
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it("userdata/save", ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string n = it->path().filename().string();
+        if (n.size() > tail.size() && n.compare(n.size() - tail.size(), tail.size(), tail) == 0)
+            out.push_back(it->path());
+    }
+    return out;
+}
+
+/* Puts what the game left in its folder away under the level it belongs to. The game drops a board's _save_valid
+ * as soon as it goes on from it, so a folder without one is a level that was not saved again. `ended`: back on
+ * the map, so that level is over and its kept board goes too; otherwise the game was closed while playing and
+ * the kept board stays, to go on from the last save. */
+void take_back_board(bool ended) {
+    const std::filesystem::path saves = sandbox_dir() / "saves";
+    std::string owner;
+    std::ifstream(saves / kBoardOwnerFile) >> owner;
+    std::error_code ec;
+    for (const std::filesystem::path &dir : game_board_dirs()) {
+        const bool valid = std::filesystem::exists(dir / "_save_valid", ec);
+        const std::filesystem::path kept = saves / owner / dir.filename();
+        if (!owner.empty() && valid) {
+            std::filesystem::create_directories(kept.parent_path(), ec);
+            std::filesystem::remove_all(kept, ec);
+            std::filesystem::rename(dir, kept, ec);
+            if (ec) pvz2_log("[sandbox] could not put the saved board away: %s", ec.message().c_str());
+            else pvz2_log("[sandbox] saved board kept for level %s", owner.c_str());
+        } else if (!owner.empty() && ended) {
+            std::filesystem::remove_all(kept, ec);
+            pvz2_log("[sandbox] level %s is over, its saved board is gone", owner.c_str());
+        }
+        std::filesystem::remove_all(dir, ec);
+    }
+    if (!owner.empty()) std::filesystem::remove(saves / owner, ec); /* only when empty */
+    std::filesystem::remove(saves / kBoardOwnerFile, ec);
+}
+
+/* Before a level starts: a copy of its own saved board, if it has one, goes to the game's folder. */
+void hand_over_board(std::uint64_t key) {
+    take_back_board(false);
+    const std::filesystem::path saves = sandbox_dir() / "saves";
+    char owner[17];
+    std::snprintf(owner, sizeof owner, "%016llx", (unsigned long long)key);
+    std::error_code ec;
+    std::filesystem::create_directories(saves, ec);
+    std::ofstream(saves / kBoardOwnerFile) << owner;
+    if (!std::filesystem::exists(saves / owner, ec)) return;
+    std::filesystem::create_directories("userdata/save", ec);
+    std::filesystem::copy(saves / owner, "userdata/save", std::filesystem::copy_options::recursive, ec);
+    if (ec) pvz2_log("[sandbox] could not bring the saved board back: %s", ec.message().c_str());
+    else pvz2_log("[sandbox] going on with the saved board of level %s", owner);
+}
+
 /* The level being played, its name in guest memory. */
 std::string g_level_started;
 std::uint32_t g_guest_level_name = 0;
@@ -2134,6 +2204,7 @@ void sandbox_tick(pvz2_elf_image_t *img, GuestRuntime *rt) {
             g_active.store(false, std::memory_order_release);
             g_left_map_for_sandbox = false;
             refresh_level_info(img, rt, g_guest_level_name);
+            take_back_board(true);
         }
     }
     /* The map counts from when it has finished coming in: a level started while it still loads leaves 6.6.1's
@@ -2167,7 +2238,7 @@ void sandbox_tick(pvz2_elf_image_t *img, GuestRuntime *rt) {
         level.swap(g_requested);
     }
     const auto &p = sym().patch;
-    if (p.start_level_fn == 0 || p.start_level_obj_got == 0 || p.start_level_kind == 0) {
+    if (p.start_level_fn == 0 || p.start_level_obj_got == 0) {
         pvz2_log("[sandbox] start-level is not mapped for this game version");
         return;
     }
@@ -2182,17 +2253,20 @@ void sandbox_tick(pvz2_elf_image_t *img, GuestRuntime *rt) {
         return;
     }
     pvz2_log("[sandbox] starting level %s (object 0x%08x)", level.c_str(), obj);
+    if (level == kTemplateLevel) {
+        std::uint64_t key = 0;
+        {
+            std::lock_guard<std::mutex> lk(g_mu);
+            key = level_key(g_level_rton);
+        }
+        hand_over_board(key);
+    }
     g_left_map_for_sandbox = false;
     g_launched_at = now;
     g_active.store(true, std::memory_order_release);
     refresh_level_info(img, rt, name);
-    if (p.start_level_kind == 1) {
-        const std::uint32_t args[3] = {obj, name, 1};
-        runtime::call_guest_quiet_args(img, rt, p.start_level_fn, args, 3);
-    } else {
-        const std::uint32_t args[6] = {obj, name, 0, 1, 1, 1};
-        runtime::call_guest_quiet_args(img, rt, p.start_level_fn, args, 6);
-    }
+    const std::uint32_t args[3] = {obj, name, 1};
+    runtime::call_guest_quiet_args(img, rt, p.start_level_fn, args, 3);
     pvz2_log("[sandbox] start-level returned");
 }
 
