@@ -114,6 +114,12 @@ def keep_save_history(discord_id: str, save_path: str) -> None:
         print(f"[saves] could not keep history for {discord_id}: {exc}")
 
 
+# Discord applications whose tokens count here: the game's, plus the invite page's. A token some other
+# application got from the player (any site with "log in with Discord") must not open their saves.
+DISCORD_APP_IDS = {x.strip() for x in (os.environ.get("PVZ2_DISCORD_APP_IDS", "1560077802550853694") + "," +
+                                       os.environ.get("DISCORD_CLIENT_ID", "")).split(",") if x.strip()}
+
+
 def verify_discord_token(token: str, expected_id: str) -> bool:
     return discord_user_name(token, expected_id) is not None
 
@@ -136,7 +142,8 @@ def discord_cached_avatar(discord_id: str) -> str:
 
 
 def discord_user_name(token: str, expected_id: str, fallback_name: str = ""):
-    """The Discord display name of the token's account when it is `expected_id`, else None.
+    """The Discord display name of the token's account when it is `expected_id` and the token was issued to one
+    of DISCORD_APP_IDS, else None.
     A verified token is trusted from the cache for TOKEN_RECHECK_SECS, then asked about again: Discord saying
     401/403 (revoked or expired) drops it at once; Discord being down (network error, 429, 5xx) keeps a token
     verified within TOKEN_OFFLINE_GRACE_SECS working. `fallback_name` (what the client says) is used only when
@@ -145,14 +152,14 @@ def discord_user_name(token: str, expected_id: str, fallback_name: str = ""):
         return None
     tok_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
     cached = TOKEN_CACHE.get(tok_hash)
-    if cached and cached.get("id") != expected_id:
-        cached = None
+    if cached and (cached.get("id") != expected_id or cached.get("app") not in DISCORD_APP_IDS):
+        cached = None  # (entries from before the application was checked have no "app": asked about again)
     now = int(time.time())
     if cached and cached.get("name") and now - int(cached.get("ts", 0)) < TOKEN_RECHECK_SECS:
         return cached["name"]
 
     req = urllib.request.Request(
-        "https://discord.com/api/v10/users/@me",
+        "https://discord.com/api/v10/oauth2/@me",
         headers={
             "Authorization": f"Bearer {token}",
             "User-Agent": "PvZ2NativeCloud/1.0",
@@ -160,13 +167,15 @@ def discord_user_name(token: str, expected_id: str, fallback_name: str = ""):
     )
     try:
         with urllib.request.urlopen(req, timeout=8) as resp:
-            user = json.loads(resp.read().decode("utf-8"))
+            grant = json.loads(resp.read().decode("utf-8"))
+        user = grant.get("user") or {}
+        app_id = str((grant.get("application") or {}).get("id", ""))
         real_id = str(user.get("id", ""))
-        if not real_id or real_id != expected_id:
+        if not real_id or real_id != expected_id or app_id not in DISCORD_APP_IDS:
             return None
         name = user.get("global_name") or user.get("username") or "Player"
         avatar = discord_avatar_url(real_id, user.get("avatar"))
-        TOKEN_CACHE[tok_hash] = {"id": real_id, "name": name, "avatar": avatar, "ts": now}
+        TOKEN_CACHE[tok_hash] = {"id": real_id, "app": app_id, "name": name, "avatar": avatar, "ts": now}
         save_token_cache()
         return name
     except urllib.error.HTTPError as exc:
@@ -1970,6 +1979,18 @@ def invite_code_valid(did, code):
     return bool(expected and isinstance(code, str) and len(code) == 16 and hmac.compare_digest(code, expected))
 
 
+# Stands for the response's nonce in the pages' own <script> tags until _send_html fills it in. Secret, so a
+# script somebody managed to slip into a page cannot carry it.
+SCRIPT_NONCE_MARK = secrets.token_hex(16)
+
+
+def js_string(value):
+    """`value` as a JavaScript string that is safe inside a <script> block: json.dumps alone leaves "</script>"
+    as it is, which would end the block."""
+    return (json.dumps(value).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+            .replace("\u2028", "\\u2028").replace("\u2029", "\\u2029"))
+
+
 def invite_html(query):
     """/invite?from=<Discord id>&n=<name>&c=<hmac>: shows who invited you. Detects a running local PvZ2Native
     instance to offer Accept/Reject immediately; otherwise offers Download plus Discord web check /
@@ -1995,19 +2016,19 @@ def invite_html(query):
            + f"<a class='b ghost' href='{html.escape(proto_url)}'>Abrir en PvZ2Native</a>"
            + "</div>" if valid_inviter else "")
         + "<div id=live class=row style='display:none'>"
-        "<button class='b green' onclick=\"respond('accept')\">Aceptar / Accept</button>"
-        "<button class='b red' onclick=\"respond('reject')\">Rechazar / Reject</button>"
+        "<button class='b green' id=yes>Aceptar / Accept</button>"
+        "<button class='b red' id=no>Rechazar / Reject</button>"
         "</div>"
         "<div id=status class=msg></div>"
         "</div>"
     )
     script = ""
     if valid_inviter:
-        js_from = json.dumps(from_id)
-        js_name = json.dumps(name or "Un amigo")
-        js_code = json.dumps(code)
+        js_from = js_string(from_id)
+        js_name = js_string(name or "Un amigo")
+        js_code = js_string(code)
         script = (
-            "<script>"
+            f"<script nonce={SCRIPT_NONCE_MARK}>"
             f"const FROM={js_from},NAME={js_name},CODE={js_code},BASE='http://127.0.0.1:{INVITE_LOCAL_PORT}';"
             "async function checkLocal(){"
             "try{const c=new AbortController();setTimeout(()=>c.abort(),650);"
@@ -2027,6 +2048,8 @@ def invite_html(query):
             "st.textContent=act==='accept'?'¡Invitación aceptada! Ya aparece en tu lista de Amigos.':'Invitación rechazada.';}"
             "else{st.textContent='Vincula Discord dentro de PvZ2Native para aceptar amigos.';}}"
             "catch(e){st.textContent='No se pudo conectar con PvZ2Native.';}}"
+            "document.getElementById('yes').onclick=()=>respond('accept');"
+            "document.getElementById('no').onclick=()=>respond('reject');"
             "checkLocal();"
             "</script>"
         )
@@ -2878,7 +2901,7 @@ $("#cdnload").onclick=()=>{const n=$("#cdnorig").value;if(n)openFile("/admin/api
 $("#cdnsave").onclick=async()=>{const n=$("#cdnname").value.trim().toLowerCase();if(!n)return;const [c,j]=await api("/admin/api/cdn/"+n,{method:"POST",body:$("#cdntext").value,headers:{"Content-Type":"application/json"}});msg("#cdnmsg",j,"Guardado: los jugadores lo recibirán al abrir el juego.");if(j.ok){S.cdn=j;renderCdn()}};
 if(KEY)load();
 </script></body></html>
-"""
+""".replace("<script>", "<script nonce=%s>" % SCRIPT_NONCE_MARK, 1)
 
 
 class SaveHandler(BaseHTTPRequestHandler):
@@ -3013,9 +3036,25 @@ class SaveHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(out)
 
+    def end_headers(self):
+        self.send_header("X-Content-Type-Options", "nosniff")
+        super().end_headers()
+
     def _send_html(self, text):
-        body = text.encode("utf-8")
+        """Our own pages. The policy lets only the <script> blocks this server wrote run (by nonce), so text that
+        slipped into a page could not, and no other site may show them in a frame."""
+        nonce = secrets.token_urlsafe(16)
+        body = text.replace(SCRIPT_NONCE_MARK, nonce).encode("utf-8")
         self.send_response(200)
+        self.send_header("Content-Security-Policy",
+                         "default-src 'none'; script-src 'nonce-%s'; "
+                         "style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
+                         "img-src 'self' https: blob: data:; "
+                         "connect-src 'self' http://127.0.0.1:%d; "
+                         "form-action 'self'; base-uri 'none'; frame-ancestors 'none'" % (nonce, INVITE_LOCAL_PORT))
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()

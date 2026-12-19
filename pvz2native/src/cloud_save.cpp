@@ -9,6 +9,7 @@
 #include <SDL.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <cstdio>
@@ -18,6 +19,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <random>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -541,6 +543,21 @@ std::string config_ini_path() {
     return "config.ini";
 }
 
+/* Tokens, sign-in codes and file ids end up in curl's command line: only the characters they are made of. */
+bool plain_token(const std::string &s) {
+    if (s.empty() || s.size() > 2048) return false;
+    for (char c : s)
+        if (!(std::isalnum((unsigned char)c) || std::strchr("-._~+/=", c))) return false;
+    return true;
+}
+
+bool plain_url(const std::string &s) {
+    if (s.rfind("http://", 0) != 0 && s.rfind("https://", 0) != 0) return false;
+    for (char c : s)
+        if (!(std::isalnum((unsigned char)c) || std::strchr("-._~:/[]", c))) return false;
+    return true;
+}
+
 void load_cloud_section() {
     std::ifstream f(config_ini_path());
     if (!f) return;
@@ -565,6 +582,12 @@ void load_cloud_section() {
             if (p >= 0 && p < PVZ2_CLOUD_PROVIDER_COUNT) g_cfg.provider = p;
         } else if (k == "auto_sync") {
             g_cfg.auto_sync = (v == "1" || to_lower(v) == "true" || to_lower(v) == "yes") ? 1 : 0;
+        } else if ((k == "auth_discord_id" || k == "auth_discord_token" || k == "gdrive_token" ||
+                    k == "gdrive_refresh_token" || k == "gdrive_file_id" || k == "gist_token" || k == "gist_id") &&
+                   !v.empty() && !plain_token(v)) {
+            pvz2_log("[cloud] %s in config.ini has characters it cannot have -- ignored", k.c_str());
+        } else if (k == "nas_server_url" && !v.empty() && !plain_url(v)) {
+            pvz2_log("[cloud] nas_server_url in config.ini is not a plain http(s) address -- ignored");
         } else if (k == "nas_server_url" && !v.empty()) {
             if (v == "http://zimaos.local:8787" || v == "http://10.246.0.1:8765") {
                 copy_str(g_cfg.nas_server_url, sizeof(g_cfg.nas_server_url), PVZ2_DEFAULT_NAS_SERVER_URL);
@@ -930,6 +953,7 @@ bool unpack_bundle_json(const std::string &json, std::size_t *restored_out) {
 
 /* --- Subprocess helper for curl ------------------------------------------- */
 
+/* Runs `cmd` (a program and its arguments, no shell syntax). */
 int run_cmd_quiet(const std::string &cmd) {
 #if defined(_WIN32)
     STARTUPINFOA si{};
@@ -937,8 +961,7 @@ int run_cmd_quiet(const std::string &cmd) {
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESHOWWINDOW;
     si.wShowWindow = SW_HIDE;
-    std::string cmdline = "cmd.exe /C \"" + cmd + "\"";
-    std::vector<char> buf(cmdline.begin(), cmdline.end());
+    std::vector<char> buf(cmd.begin(), cmd.end());
     buf.push_back('\0');
     if (!CreateProcessA(nullptr, buf.data(), nullptr, nullptr, FALSE,
                         CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
@@ -1027,8 +1050,90 @@ constexpr const char *kGoogleClientSecret = "X4Z3ca8xfWDb1Voo-F9a7ZxJ";
 constexpr const char *kGithubClientId = "178c6fc778ccc68e1d6a";
 constexpr const char *kGithubClientSecret = "34ddeff2b558a23d38fba8a6de74f086ede1cc0b";
 
-constexpr const char *kDiscordPkceVerifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-constexpr const char *kDiscordPkceChallenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+/* The sign-in under way. `state` comes back with the browser's answer, so an answer no sign-in of ours asked for
+ * (any web page can open http://127.0.0.1:53682) is refused; `verifier` is Discord's PKCE secret. Both are new
+ * every time. Empty state = no sign-in. */
+struct AuthSession {
+    int provider = PVZ2_CLOUD_NAS;
+    std::string state, verifier;
+};
+std::mutex g_auth_mutex;
+AuthSession g_auth;
+
+AuthSession auth_session() {
+    std::lock_guard<std::mutex> lk(g_auth_mutex);
+    return g_auth;
+}
+
+std::string random_hex(int digits) {
+    static const char kHex[] = "0123456789abcdef";
+    std::random_device rd;
+    std::string out;
+    for (int i = 0; i < digits; ++i) out.push_back(kHex[rd() & 15u]);
+    return out;
+}
+
+void new_auth_session(int provider) {
+    AuthSession s;
+    s.provider = provider;
+    s.state = random_hex(40);
+    s.verifier = random_hex(64);
+    std::lock_guard<std::mutex> lk(g_auth_mutex);
+    g_auth = s;
+}
+
+std::array<std::uint8_t, 32> sha256(const std::string &in) {
+    static const std::uint32_t K[64] = {
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
+    std::uint32_t h[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+    std::string m = in;
+    m.push_back((char)0x80);
+    while (m.size() % 64 != 56) m.push_back('\0');
+    for (int i = 7; i >= 0; --i) m.push_back((char)(((std::uint64_t)in.size() * 8) >> (i * 8)));
+    const auto rot = [](std::uint32_t v, int n) { return (v >> n) | (v << (32 - n)); };
+    for (std::size_t at = 0; at < m.size(); at += 64) {
+        std::uint32_t w[64];
+        for (int i = 0; i < 16; ++i)
+            w[i] = (std::uint32_t)(std::uint8_t)m[at + i * 4] << 24 | (std::uint32_t)(std::uint8_t)m[at + i * 4 + 1] << 16 |
+                   (std::uint32_t)(std::uint8_t)m[at + i * 4 + 2] << 8 | (std::uint32_t)(std::uint8_t)m[at + i * 4 + 3];
+        for (int i = 16; i < 64; ++i)
+            w[i] = w[i - 16] + (rot(w[i - 15], 7) ^ rot(w[i - 15], 18) ^ (w[i - 15] >> 3)) + w[i - 7] +
+                   (rot(w[i - 2], 17) ^ rot(w[i - 2], 19) ^ (w[i - 2] >> 10));
+        std::uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], k = h[7];
+        for (int i = 0; i < 64; ++i) {
+            const std::uint32_t t1 = k + (rot(e, 6) ^ rot(e, 11) ^ rot(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + w[i];
+            const std::uint32_t t2 = (rot(a, 2) ^ rot(a, 13) ^ rot(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
+            k = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
+        }
+        h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += k;
+    }
+    std::array<std::uint8_t, 32> out;
+    for (int i = 0; i < 32; ++i) out[i] = (std::uint8_t)(h[i / 4] >> (24 - 8 * (i % 4)));
+    return out;
+}
+
+/* PKCE S256: base64url(sha256(verifier)), no padding. */
+std::string pkce_challenge(const std::string &verifier) {
+    const auto d = sha256(verifier);
+    std::string b = base64_encode(std::vector<std::uint8_t>(d.begin(), d.end()));
+    while (!b.empty() && b.back() == '=') b.pop_back();
+    for (char &c : b) c = c == '+' ? '-' : c == '/' ? '_' : c;
+    return b;
+}
+
+/* The Discord application: config.ini's, when it is an id. */
+std::string discord_app_id() {
+    const std::string id = pvz2_config()->discord_client_id;
+    const bool ok = !id.empty() && std::all_of(id.begin(), id.end(), [](unsigned char c) { return std::isdigit(c); });
+    return ok ? id : "1560077802550853694";
+}
 
 std::string build_google_oauth_url() {
     std::ostringstream u;
@@ -1039,7 +1144,7 @@ std::string build_google_oauth_url() {
       << "&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive.file+email+profile"
       << "&access_type=offline"
       << "&prompt=select_account+consent"
-      << "&state=gdrive";
+      << "&state=" << auth_session().state;
     return u.str();
 }
 
@@ -1049,22 +1154,20 @@ std::string build_github_oauth_url() {
       << "?client_id=" << kGithubClientId
       << "&redirect_uri=http%3A%2F%2F127.0.0.1%3A" << kAuthPort << "%2Fcallback"
       << "&scope=gist"
-      << "&state=github";
+      << "&state=" << auth_session().state;
     return u.str();
 }
 
 std::string build_discord_oauth_url() {
-    const char *client_id = pvz2_config()->discord_client_id[0]
-        ? pvz2_config()->discord_client_id
-        : "1560077802550853694";
+    const AuthSession session = auth_session();
     std::ostringstream u;
     u << "https://discord.com/oauth2/authorize"
-      << "?client_id=" << client_id
+      << "?client_id=" << discord_app_id()
       << "&response_type=code"
       << "&redirect_uri=http%3A%2F%2F127.0.0.1%3A" << kAuthPort << "%2Fauth"
       << "&scope=identify"
-      << "&state=discord"
-      << "&code_challenge=" << kDiscordPkceChallenge
+      << "&state=" << session.state
+      << "&code_challenge=" << pkce_challenge(session.verifier)
       << "&code_challenge_method=S256"
       << "&prompt=consent";
     return u.str();
@@ -1098,6 +1201,19 @@ void focus_game_window() {
 #endif
 }
 
+std::string html_escape(const std::string &s) {
+    std::string out;
+    for (char c : s) {
+        if (c == '&') out += "&amp;";
+        else if (c == '<') out += "&lt;";
+        else if (c == '>') out += "&gt;";
+        else if (c == '"') out += "&quot;";
+        else if (c == '\'') out += "&#39;";
+        else out.push_back(c);
+    }
+    return out;
+}
+
 std::string build_result_html(bool ok, const std::string &title, const std::string &subtitle) {
     const CloudStrings *cs = get_cloud_strings();
     std::ostringstream h;
@@ -1116,78 +1232,6 @@ std::string build_result_html(bool ok, const std::string &title, const std::stri
       << "<p>" << subtitle << "</p>"
       << (ok ? "<script>setTimeout(function(){window.close();},1200);</script>" : "")
       << "</div></body></html>";
-    return h.str();
-}
-
-std::string build_auth_html(int provider) {
-    std::string local_id, local_name;
-    {
-        std::lock_guard<std::mutex> lk(g_cfg_mutex);
-        local_id = g_cfg.local_discord_id;
-        local_name = g_cfg.local_discord_name;
-    }
-
-    std::ostringstream h;
-    h << "<!DOCTYPE html><html lang='es'><head><meta charset='utf-8'>"
-      << "<title>PvZ2Native - Guardado en la Nube</title>"
-      << "<style>"
-      << "body{margin:0;font-family:'Segoe UI',system-ui,sans-serif;background:#13151a;color:#f3f4f6;"
-      << "display:flex;align-items:center;justify-content:center;min-height:100vh;}"
-      << ".card{background:#1e222b;border:2px solid #3a4152;border-radius:16px;padding:32px;max-width:460px;width:90%;"
-      << "box-shadow:0 20px 50px rgba(0,0,0,0.6);text-align:center;}"
-      << "h1{margin:0 0 8px;color:#fddc67;font-size:24px;}"
-      << "p{color:#9ca3af;font-size:14px;line-height:1.5;margin:0 0 20px;}"
-      << ".btn{display:block;width:100%;box-sizing:border-box;padding:13px 18px;margin:10px 0;border-radius:10px;"
-      << "font-weight:600;font-size:15px;cursor:pointer;border:none;text-decoration:none;transition:0.15s;}"
-      << ".btn-discord{background:#5865F2;color:#fff;}.btn-discord:hover{background:#4752C4;}"
-      << ".btn-google{background:#2563eb;color:#fff;}.btn-google:hover{background:#1d4ed8;}"
-      << ".btn-github{background:#24292f;color:#fff;border:1px solid #4b5563;}.btn-github:hover{background:#32383f;}"
-      << ".btn-green{background:#16a34a;color:#fff;}.btn-green:hover{background:#15803d;}"
-      << ".msg{margin-top:14px;font-size:14px;color:#4ade80;min-height:20px;}"
-      << ".err{color:#f87171;}"
-      << ".sep{margin:18px 0;border-top:1px solid #2e3442;position:relative;}"
-      << "</style></head><body><div class='card'>";
-
-    if (provider == PVZ2_CLOUD_GDRIVE) {
-        h << "<h1>Conectar Google Drive</h1>"
-          << "<p>Autoriza el acceso a Google Drive para guardar y sincronizar tu partida automáticamente.</p>"
-          << "<a class='btn btn-google' href='" << build_google_oauth_url() << "'>"
-          << "Continuar con Google Drive</a>";
-    } else if (provider == PVZ2_CLOUD_GIST) {
-        h << "<h1>Conectar GitHub Gist</h1>"
-          << "<p>Autoriza tu cuenta de GitHub para guardar tu partida en un Gist privado automáticamente.</p>"
-          << "<a class='btn btn-github' href='" << build_github_oauth_url() << "'>"
-          << "Continuar con GitHub</a>";
-    } else {
-        h << "<h1>Conectar cuenta de Discord</h1>"
-          << "<p>Elige la cuenta de Discord donde se registrará tu partida en la nube.</p>";
-        if (!local_id.empty()) {
-            h << "<button class='btn btn-green' onclick=\"finish('discord','"
-              << json_escape(local_id) << "','" << json_escape(local_name) << "','ipc_verified')\">"
-              << "Continuar como " << json_escape(local_name) << " (" << json_escape(local_id) << ")"
-              << "</button><div class='sep'></div>";
-        }
-        h << "<a class='btn btn-discord' href='" << build_discord_oauth_url() << "'>"
-          << "Iniciar sesión con otra cuenta en Discord.com</a>";
-    }
-
-    h << "<div id='status' class='msg'></div></div>"
-      << "<script>"
-      << "function setMsg(t,err){var el=document.getElementById('status');el.className=err?'msg err':'msg';el.textContent=t;}"
-      << "function finish(prov,id,name,tok){"
-      << "  setMsg('Vinculando con PvZ2Native...',false);"
-      << "  fetch('/complete?provider='+encodeURIComponent(prov)+'&id='+encodeURIComponent(id)+'&name='+encodeURIComponent(name)+'&token='+encodeURIComponent(tok)+'&avatar='+encodeURIComponent(window.pvzAvatar||''))"
-      << "  .then(()=>{document.querySelector('.card').innerHTML='<h1 style=\"color:#4ade80\">¡Cuenta vinculada!</h1><p>Ya puedes cerrar esta pestaña y volver a Plants vs. Zombies 2.</p>';});"
-      << "}"
-      << "if(window.location.hash.indexOf('access_token=')!==-1){"
-      << "  var params=new URLSearchParams(window.location.hash.substring(1));"
-      << "  var tok=params.get('access_token');"
-      << "  setMsg('Verificando cuenta con Discord...',false);"
-      << "  fetch('https://discord.com/api/v10/users/@me',{headers:{Authorization:'Bearer '+tok}})"
-      << "  .then(r=>r.json()).then(u=>{if(u&&u.id){window.pvzAvatar=u.avatar||'';finish('discord',u.id,u.username||u.global_name||'User',tok);}else setMsg('Error al verificar Discord',true);})"
-      << "  .catch(()=>setMsg('Error de red al verificar Discord',true));"
-      << "}"
-      << "</script></body></html>";
     return h.str();
 }
 
@@ -1218,7 +1262,7 @@ bool exchange_google_oauth_code(const std::string &code, std::string &user_out) 
     const std::string tjson(reinterpret_cast<const char *>(bytes.data()), bytes.size());
     const std::string access_tok = json_extract_string(tjson, "access_token");
     const std::string refresh_tok = json_extract_string(tjson, "refresh_token");
-    if (access_tok.empty()) return false;
+    if (!plain_token(access_tok)) return false;
 
     std::string email = "Google Drive";
     const fs::path tmp_u = fs::temp_directory_path() / "pvz2_google_user.json";
@@ -1242,7 +1286,7 @@ bool exchange_google_oauth_code(const std::string &code, std::string &user_out) 
         std::lock_guard<std::mutex> lk(g_cfg_mutex);
         copy_str(g_cfg.gdrive_user, sizeof(g_cfg.gdrive_user), email);
         copy_str(g_cfg.gdrive_token, sizeof(g_cfg.gdrive_token), access_tok);
-        if (!refresh_tok.empty()) {
+        if (plain_token(refresh_tok)) {
             copy_str(g_cfg.gdrive_refresh_token, sizeof(g_cfg.gdrive_refresh_token), refresh_tok);
         }
         g_cfg.gdrive_file_id[0] = '\0';
@@ -1284,7 +1328,7 @@ bool refresh_google_access_token() {
 
     const std::string tjson(reinterpret_cast<const char *>(bytes.data()), bytes.size());
     const std::string access_tok = json_extract_string(tjson, "access_token");
-    if (access_tok.empty()) return false;
+    if (!plain_token(access_tok)) return false;
 
     {
         std::lock_guard<std::mutex> lk(g_cfg_mutex);
@@ -1320,7 +1364,7 @@ bool exchange_github_oauth_code(const std::string &code, std::string &user_out) 
 
     const std::string tjson(reinterpret_cast<const char *>(bytes.data()), bytes.size());
     const std::string access_tok = json_extract_string(tjson, "access_token");
-    if (access_tok.empty()) return false;
+    if (!plain_token(access_tok)) return false;
 
     std::string login = "GitHub";
     const fs::path tmp_u = fs::temp_directory_path() / "pvz2_github_user.json";
@@ -1351,10 +1395,7 @@ bool exchange_github_oauth_code(const std::string &code, std::string &user_out) 
     return true;
 }
 
-bool exchange_discord_oauth_code(const std::string &code, std::string &user_out) {
-    const char *client_id = pvz2_config()->discord_client_id[0]
-        ? pvz2_config()->discord_client_id
-        : "1560077802550853694";
+bool exchange_discord_oauth_code(const std::string &code, const std::string &verifier, std::string &user_out) {
     const fs::path tmp_out = fs::temp_directory_path() / "pvz2_discord_tok.json";
     std::error_code ec;
     fs::remove(tmp_out, ec);
@@ -1363,10 +1404,10 @@ bool exchange_discord_oauth_code(const std::string &code, std::string &user_out)
     cmd << "curl -sS -f -m 15 -X POST "
         << "-H \"Content-Type: application/x-www-form-urlencoded\" "
         << "--data-urlencode \"code=" << code << "\" "
-        << "-d \"client_id=" << client_id << "\" "
+        << "-d \"client_id=" << discord_app_id() << "\" "
         << "-d \"grant_type=authorization_code\" "
         << "-d \"redirect_uri=http://127.0.0.1:" << kAuthPort << "/auth\" "
-        << "-d \"code_verifier=" << kDiscordPkceVerifier << "\" "
+        << "-d \"code_verifier=" << verifier << "\" "
         << "-o \"" << tmp_out.string() << "\" "
         << "\"https://discord.com/api/v10/oauth2/token\"";
 
@@ -1381,7 +1422,7 @@ bool exchange_discord_oauth_code(const std::string &code, std::string &user_out)
 
     const std::string tjson(reinterpret_cast<const char *>(bytes.data()), bytes.size());
     const std::string access_tok = json_extract_string(tjson, "access_token");
-    if (access_tok.empty()) return false;
+    if (!plain_token(access_tok)) return false;
 
     const fs::path tmp_u = fs::temp_directory_path() / "pvz2_discord_user.json";
     fs::remove(tmp_u, ec);
@@ -1399,10 +1440,10 @@ bool exchange_discord_oauth_code(const std::string &code, std::string &user_out)
     fs::remove(tmp_u, ec);
 
     const std::string ujson(reinterpret_cast<const char *>(ubytes.data()), ubytes.size());
-    const std::string id = json_extract_string(ujson, "id");
+    const std::string id = safe_id_slug(json_extract_string(ujson, "id"));
     std::string username = json_extract_string(ujson, "username");
     if (username.empty()) username = json_extract_string(ujson, "global_name");
-    if (id.empty()) return false;
+    if (id == "default") return false;
 
     {
         std::lock_guard<std::mutex> lk(g_cfg_mutex);
@@ -1482,6 +1523,14 @@ void run_auth_server_thread() {
 
         int cli = (int)::accept(srv, nullptr, nullptr);
         if (cli < 0) continue;
+        /* A connection that says nothing (browsers open some ahead of time) must not hold the real answer up. */
+#if defined(_WIN32)
+        DWORD rcv_to = 3000;
+        setsockopt((SOCKET)cli, SOL_SOCKET, SO_RCVTIMEO, (const char *)&rcv_to, sizeof(rcv_to));
+#else
+        timeval rcv_to{3, 0};
+        setsockopt(cli, SOL_SOCKET, SO_RCVTIMEO, &rcv_to, sizeof(rcv_to));
+#endif
 
         char buf[8192] = {};
         int n = ::recv(cli, buf, sizeof(buf) - 1, 0);
@@ -1494,97 +1543,45 @@ void run_auth_server_thread() {
                 : "/auth";
 
             const std::size_t qpos = path.find('?');
-            const std::string route = (qpos != std::string::npos) ? path.substr(0, qpos) : path;
             const std::string query = (qpos != std::string::npos) ? path.substr(qpos + 1) : "";
 
-            if (route == "/complete") {
-                std::string prov = query_param(query, "provider");
-                std::string id = query_param(query, "id");
-                std::string name = query_param(query, "name");
-                std::string tok = query_param(query, "token");
-                std::string avatar = query_param(query, "avatar");
-
+            const AuthSession session = auth_session();
+            const std::string state = query_param(query, "state");
+            if (req.rfind("GET ", 0) != 0 || session.state.empty() || state != session.state) {
+                /* Not the answer to a sign-in of ours (a favicon request, or some web page trying its luck). */
+                static const char kNotFound[] =
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                ::send(cli, kNotFound, (int)sizeof(kNotFound) - 1, 0);
+            } else {
+                /* One answer per sign-in. No code = the player said no on the provider's page. */
                 {
-                    std::lock_guard<std::mutex> lk(g_cfg_mutex);
-                    if (prov == "discord") {
-                        copy_str(g_cfg.auth_discord_id, sizeof(g_cfg.auth_discord_id), id);
-                        copy_str(g_cfg.auth_discord_name, sizeof(g_cfg.auth_discord_name), name);
-                        copy_str(g_cfg.auth_discord_token, sizeof(g_cfg.auth_discord_token), tok);
-                        copy_str(g_cfg.auth_discord_avatar, sizeof(g_cfg.auth_discord_avatar), avatar);
-                    } else if (prov == "google") {
-                        copy_str(g_cfg.gdrive_user, sizeof(g_cfg.gdrive_user), name);
-                        copy_str(g_cfg.gdrive_token, sizeof(g_cfg.gdrive_token), tok);
-                    } else if (prov == "github") {
-                        copy_str(g_cfg.github_user, sizeof(g_cfg.github_user), name);
-                        copy_str(g_cfg.gist_token, sizeof(g_cfg.gist_token), tok);
-                    }
+                    std::lock_guard<std::mutex> lk(g_auth_mutex);
+                    if (g_auth.state == session.state) g_auth = AuthSession{};
                 }
-                pvz2_cloud_save_config();
-
-                const char *ok_resp =
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-                    "Connection: close\r\n\r\n{\"ok\":true}";
-                ::send(cli, ok_resp, (int)std::strlen(ok_resp), 0);
-            } else if (!query_param(query, "code").empty()) {
                 const CloudStrings *cs = get_cloud_strings();
                 const std::string code = query_param(query, "code");
-                const std::string state = query_param(query, "state");
+                const char *ok_title, *err_title, *err_sub;
                 std::string user_label;
-
-                if (route == "/callback" || state == "github") {
-                    if (exchange_github_oauth_code(code, user_label)) {
-                        send_html_response(
-                            cli,
-                            build_result_html(true, cs->github_linked,
-                                              std::string(cs->connected_as) + " <b>@" + user_label +
-                                                  "</b>.<br>" + cs->returning_to_game));
-                        g_auth_deadline = 0;
-                        g_auth_running = false;
-                        focus_game_window();
-                    } else {
-                        send_html_response(
-                            cli,
-                            build_result_html(false, cs->github_link_err, cs->github_link_err_sub));
-                    }
-                } else if (state == "discord" || route == "/auth") {
-                    if (exchange_discord_oauth_code(code, user_label)) {
-                        send_html_response(
-                            cli,
-                            build_result_html(true, cs->discord_linked,
-                                              std::string(cs->connected_as) + " <b>" + user_label +
-                                                  "</b>.<br>" + cs->returning_to_game));
-                        g_auth_deadline = 0;
-                        g_auth_running = false;
-                        focus_game_window();
-                    } else {
-                        send_html_response(
-                            cli,
-                            build_result_html(false, cs->discord_link_err, cs->discord_link_err_sub));
-                    }
+                bool ok = plain_token(code);
+                if (session.provider == PVZ2_CLOUD_GIST) {
+                    ok_title = cs->github_linked, err_title = cs->github_link_err, err_sub = cs->github_link_err_sub;
+                    ok = ok && exchange_github_oauth_code(code, user_label);
+                    user_label = "@" + user_label;
+                } else if (session.provider == PVZ2_CLOUD_GDRIVE) {
+                    ok_title = cs->gdrive_linked, err_title = cs->gdrive_link_err, err_sub = cs->gdrive_link_err_sub;
+                    ok = ok && exchange_google_oauth_code(code, user_label);
                 } else {
-                    if (exchange_google_oauth_code(code, user_label)) {
-                        send_html_response(
-                            cli,
-                            build_result_html(true, cs->gdrive_linked,
-                                              std::string(cs->connected_as) + " <b>" + user_label +
-                                                  "</b>.<br>" + cs->returning_to_game));
-                        g_auth_deadline = 0;
-                        g_auth_running = false;
-                        focus_game_window();
-                    } else {
-                        send_html_response(
-                            cli,
-                            build_result_html(false, cs->gdrive_link_err, cs->gdrive_link_err_sub));
-                    }
+                    ok_title = cs->discord_linked, err_title = cs->discord_link_err, err_sub = cs->discord_link_err_sub;
+                    ok = ok && exchange_discord_oauth_code(code, session.verifier, user_label);
                 }
-            } else {
-                int active_prov = g_cfg.provider;
-                const std::string p_param = query_param(query, "p");
-                if (p_param == "gdrive") active_prov = PVZ2_CLOUD_GDRIVE;
-                else if (p_param == "gist") active_prov = PVZ2_CLOUD_GIST;
-                else if (p_param == "discord") active_prov = PVZ2_CLOUD_NAS;
-
-                send_html_response(cli, build_auth_html(active_prov));
+                send_html_response(cli, ok ? build_result_html(true, ok_title,
+                                                               std::string(cs->connected_as) + " <b>" +
+                                                                   html_escape(user_label) + "</b>.<br>" +
+                                                                   cs->returning_to_game)
+                                           : build_result_html(false, err_title, err_sub));
+                /* Stop listening, unless the player has started another sign-in meanwhile. */
+                if (auth_session().state.empty()) g_auth_deadline = 0;
+                if (ok) focus_game_window();
             }
         }
         close_sock(cli);
@@ -1611,7 +1608,7 @@ bool http_server_upload(const std::string &base_url, bool is_nas, char *status_o
         std::snprintf(status_out, cap, "%s", cs->signin_discord_first);
         return false;
     }
-    if (base_url.empty()) {
+    if (!plain_url(trim(base_url))) {
         std::snprintf(status_out, cap, "%s", cs->err_empty_url);
         return false;
     }
@@ -1669,7 +1666,7 @@ bool http_server_download(const std::string &base_url, bool is_nas, char *status
         std::snprintf(status_out, cap, "%s", cs->signin_discord_first);
         return false;
     }
-    if (base_url.empty()) {
+    if (!plain_url(trim(base_url))) {
         std::snprintf(status_out, cap, "%s", cs->err_empty_url);
         return false;
     }
@@ -1755,7 +1752,8 @@ std::string gdrive_find_file_id() {
 
     const std::string resp(reinterpret_cast<const char *>(bytes.data()), bytes.size());
     std::string id = json_extract_string(resp, "id");
-    if (!id.empty() && legacy) {
+    if (!plain_token(id)) return "";
+    if (legacy) {
         copy_str(g_cfg.gdrive_file_id, sizeof(g_cfg.gdrive_file_id), id);
         pvz2_cloud_save_config();
     }
@@ -1798,6 +1796,7 @@ bool gdrive_api_upload(char *status_out, std::size_t cap, const CloudStrings *cs
             if (read_file_bytes(meta_out, rbytes)) {
                 const std::string rstr(reinterpret_cast<const char *>(rbytes.data()), rbytes.size());
                 file_id = json_extract_string(rstr, "id");
+                if (!plain_token(file_id)) file_id.clear();
                 if (!file_id.empty() && slot_suffix().empty()) {
                     copy_str(g_cfg.gdrive_file_id, sizeof(g_cfg.gdrive_file_id), file_id);
                     pvz2_cloud_save_config();
@@ -1910,10 +1909,9 @@ std::string gist_find_existing_id() {
     const std::size_t id_pos = rstr.rfind("\"id\"", marker);
     if (id_pos == std::string::npos) return "";
     std::string id = json_extract_string(rstr, "id", id_pos);
-    if (!id.empty()) {
-        copy_str(g_cfg.gist_id, sizeof(g_cfg.gist_id), id);
-        pvz2_cloud_save_config();
-    }
+    if (!plain_token(id)) return "";
+    copy_str(g_cfg.gist_id, sizeof(g_cfg.gist_id), id);
+    pvz2_cloud_save_config();
     return id;
 }
 
@@ -1972,7 +1970,7 @@ bool gist_upload(char *status_out, std::size_t cap, const CloudStrings *cs) {
         if (read_file_bytes(tmp_out, resp)) {
             const std::string rstr(reinterpret_cast<const char *>(resp.data()), resp.size());
             std::string new_id = json_extract_string(rstr, "id");
-            if (!new_id.empty()) {
+            if (plain_token(new_id)) {
                 copy_str(g_cfg.gist_id, sizeof(g_cfg.gist_id), new_id);
                 pvz2_cloud_save_config();
             }
@@ -2159,8 +2157,12 @@ extern "C" void pvz2_cloud_save_config(void) {
 }
 
 /* Listens for the browser's answer and opens the sign-in page `build_url` gives. */
-static void start_auth(const char *locale, std::string (*build_url)()) {
+static void start_auth(const char *locale, int provider, std::string (*build_url)()) {
     if (!g_inited) pvz2_cloud_init();
+    /* Pressed again while waiting: the same sign-in, so the tab already open still works. */
+    const AuthSession waiting = auth_session();
+    if (waiting.state.empty() || waiting.provider != provider || std::time(nullptr) >= g_auth_deadline.load())
+        new_auth_session(provider);
     get_cloud_strings(locale);
     pvz2_cloud_sync_local_discord(false, nullptr, 0, locale);
 
@@ -2177,13 +2179,13 @@ static void start_auth(const char *locale, std::string (*build_url)()) {
 }
 
 extern "C" void pvz2_cloud_start_discord_auth(const char *locale) {
-    start_auth(locale, build_discord_oauth_url);
+    start_auth(locale, PVZ2_CLOUD_NAS, build_discord_oauth_url);
 }
 
 extern "C" bool pvz2_cloud_start_provider_auth(char *status_out, size_t status_cap, const char *locale) {
     if (!g_inited) pvz2_cloud_init();
     const int prov = g_cfg.provider;
-    start_auth(locale, prov == PVZ2_CLOUD_GDRIVE ? build_google_oauth_url
+    start_auth(locale, prov, prov == PVZ2_CLOUD_GDRIVE ? build_google_oauth_url
                        : prov == PVZ2_CLOUD_GIST ? build_github_oauth_url
                                                  : build_discord_oauth_url);
 
