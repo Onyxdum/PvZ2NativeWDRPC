@@ -15,6 +15,8 @@
 #include <pvz2native/gfx/cloud_icon.h>
 #include <pvz2native/gfx/feastivus_art.h>
 #include <pvz2native/gfx/joust_avatars.h>
+#include <pvz2native/discord_welcome.h>
+#include <pvz2native/game/symbols.h>
 #include <pvz2native/gfx/menu_banner.h>
 #include <pvz2native/surface.h>
 
@@ -1007,6 +1009,8 @@ void gl_glCompressedTexImage2D(GuestCall &c) {
     if (menu_dim != 0) {
         static thread_local std::vector<std::uint8_t> menu_rgb;
         if (etc1_decode((const std::uint8_t *)data, imageSize, width, height, menu_rgb)) {
+            if (pvz2native::sym().patch.welcome_box_update_fn != 0)
+                pvz2native::discord_welcome::paint_atlas(menu_rgb.data(), menu_dim);
             glTexImage2D(c.arg(0), level, 0x8051 /* GL_RGB8 */, width, height, 0, 0x1907 /* GL_RGB */,
                          0x1401 /* GL_UNSIGNED_BYTE */, menu_rgb.data());
             report_gl_error(c, "glTexImage2D(main menu atlas ETC1->RGB8)");

@@ -62,6 +62,8 @@ void pvz2_cloud_save_config(void);
 /* Top button: authenticate in the browser with the account for the current provider
  * (Discord for Cloud/Server, Google for Google Drive, GitHub for GitHub Gist). */
 bool pvz2_cloud_start_provider_auth(char *status_out, size_t status_cap, const char *locale);
+/* The same for the Discord account, whatever the provider chosen for saves. */
+void pvz2_cloud_start_discord_auth(const char *locale);
 bool pvz2_cloud_is_auth_in_progress(void);
 bool pvz2_cloud_is_provider_authenticated(void);
 

@@ -19,6 +19,7 @@
 #include <pvz2native/credits_screen.h>
 #include <pvz2native/game/sponsors.h>
 #include <pvz2native/social_invite.h>
+#include <pvz2native/discord_welcome.h>
 #include <pvz2native/friends_screen.h>
 
 #include <algorithm>
@@ -437,12 +438,15 @@ bool write_guest_wstring(GuestCall &c, std::uint32_t out, const std::string &tex
     return true;
 }
 
-/* A text key ("[KEY]") the sandbox answers: one of its level's dialogue lines. */
-bool sandbox_text_for_key(GuestCall &c, std::uint32_t key, std::string &text) {
-    if (!pvz2_sandbox_active()) return false;
+/* A text key ("[KEY]") the port answers: a line of the sandbox level's dialogues, or one of the welcome window's
+ * Discord box. */
+bool port_text_for_key(GuestCall &c, std::uint32_t key, std::string &text) {
+    const bool sandbox = pvz2_sandbox_active(), welcome = sym().patch.welcome_box_update_fn != 0;
     std::string k;
-    if (!guest_wstring_ascii(c, key, 48, k) || k.size() < 3 || k.front() != '[' || k.back() != ']') return false;
-    return sandbox_dialogue_line(k.substr(1, k.size() - 2), text);
+    if ((!sandbox && !welcome) || !guest_wstring_ascii(c, key, 48, k)) return false;
+    if (k.size() < 3 || k.front() != '[' || k.back() != ']') return false;
+    k = k.substr(1, k.size() - 2);
+    return (welcome && discord_welcome::text_for_key(k, text)) || (sandbox && sandbox_dialogue_line(k, text));
 }
 
 /* Rewrites one `BL <online?>` into `MOV R0, #1`, i.e. makes that one call site
@@ -1050,31 +1054,32 @@ void game_apply_late_patches(pvz2_elf_image_t *img) {
     }
 
     /* The sandbox's dialogues: its level names its own narratives, whose lines are text keys the game's table does
-     * not have; the sandbox answers them (sandbox_dialogue_line). Every other key goes to the game. */
+     * not have; the sandbox answers them (sandbox_dialogue_line). The welcome window's Facebook box gets its
+     * Discord texts the same way. Every other key goes to the game. */
     if (sym().patch.text_exists_fn != 0 && sym().patch.text_translate_fn != 0) {
         install_svc_at(img, sym().patch.text_exists_fn, sym().patch.text_exists_push, "text.exists",
                        [](GuestCall &call) {
             std::string text;
-            if (sandbox_text_for_key(call, call.regs[0], text)) {
+            if (port_text_for_key(call, call.regs[0], text)) {
                 call.set_result(1);
                 return;
             }
             emulate_push_word(call, sym().patch.text_exists_push, call.lr());
             call.no_return();
             call.regs[15] = call.img->so_base + sym().patch.text_exists_fn + 4u;
-        }, "sandbox dialogue lines (exists)");
+        }, "the port's own texts (exists)");
         install_svc_at(img, sym().patch.text_translate_fn, sym().patch.text_translate_push, "text.translate",
                        [](GuestCall &call) {
             std::string text;
             const std::uint32_t out = call.regs[0];
-            if (sandbox_text_for_key(call, call.regs[1], text) && write_guest_wstring(call, out, text)) {
+            if (port_text_for_key(call, call.regs[1], text) && write_guest_wstring(call, out, text)) {
                 call.set_result(out);
                 return;
             }
             emulate_push_word(call, sym().patch.text_translate_push, call.lr());
             call.no_return();
             call.regs[15] = call.img->so_base + sym().patch.text_translate_fn + 4u;
-        }, "sandbox dialogue lines (text)");
+        }, "the port's own texts");
     }
 
     /* The sandbox's mold on 4.5.2, tile by tile. */
@@ -1299,6 +1304,53 @@ void game_apply_late_patches(pvz2_elf_image_t *img) {
         } else if (br != 0) {
             pvz2_log("[patch] world map invite button visibility check is not the expected code -- skipped");
         }
+    }
+
+    /* The Facebook box of the "Welcome!" window is the port's Discord sign-in (discord_welcome.h). */
+    if (sym().patch.welcome_box_update_fn != 0) {
+        constexpr std::uint32_t kUpdatePush = 0xe92d4070u; /* push {r4-r6, lr} */
+        install_svc_at(img, sym().patch.welcome_box_update_fn, kUpdatePush, "welcome.update", [](GuestCall &call) {
+            /* Linked or unlinked since it was built: "signed in", which the driver denies, has it built again. */
+            static std::uint32_t box = 0, built = 0;
+            const std::uint32_t self = call.arg(0), now = discord_welcome::state();
+            if (box == self && built != now && call.in_bounds(self + 0x8cu, 1)) call.img->mem[self + 0x8cu] = 1;
+            box = self;
+            built = now;
+            emulate_push_word(call, kUpdatePush, call.lr());
+            call.no_return();
+            call.regs[15] = call.img->so_base + sym().patch.welcome_box_update_fn + 4u;
+        }, "welcome window's Discord box");
+        constexpr std::uint32_t kOnlineTest = 0xe3500000u; /* cmp r0, #0 */
+        install_svc_at(img, sym().patch.welcome_box_click_at, kOnlineTest, "welcome.click", [](GuestCall &call) {
+            discord_welcome::clicked();
+            /* Leave the handler: pop {r4-r8, pc}. */
+            const std::uint32_t sp = call.sp();
+            for (int r = 0; r < 5; ++r) call.regs[4 + r] = call.read32(sp + 4u * (std::uint32_t)r);
+            call.no_return();
+            call.regs[15] = call.read32(sp + 20u);
+            call.regs[13] = sp + 24u;
+        }, "welcome window's Discord button");
+        /* The box asks for its texts by plain string; only its own keys are looked at here. */
+        install_svc_at(img, sym().patch.text_translate_cstr_fn, sym().patch.text_translate_push, "text.translate_cstr",
+                       [](GuestCall &call) {
+            const std::uint32_t out = call.regs[0], key = call.regs[1];
+            std::string k, text;
+            for (std::uint32_t i = 0; i < 40 && call.in_bounds(key + i * 4u, 4); ++i) {
+                const std::uint32_t ch = call.read32(key + i * 4u);
+                if (ch == 0 || ch > 0x7f || (i == 1 && ch != 'F')) break;
+                k.push_back((char)ch);
+            }
+            if (k.size() > 2 && k.front() == '[' && k.back() == ']' &&
+                discord_welcome::text_for_key(k.substr(1, k.size() - 2), text) && write_guest_wstring(call, out, text)) {
+                call.set_result(out);
+                return;
+            }
+            emulate_push_word(call, sym().patch.text_translate_push, call.lr());
+            call.no_return();
+            call.regs[15] = call.img->so_base + sym().patch.text_translate_cstr_fn + 4u;
+        }, "welcome window's Discord texts");
+        rewrite_word(img, sym().patch.welcome_box_disable_at, kMovR1One, kMovR1Zero,
+                     "welcome window's Discord button (always enabled)");
     }
 
     /* 6.6.1 removed the world-map Facebook/social button. Hook UIWorldMapNewsButton::Update (vtable slot 25)

@@ -5049,6 +5049,7 @@ void config_screen_cancel_battlez_replay_prompt(void) {
 }
 
 extern "C" void pvz2_invite_tick(void);
+extern "C" void pvz2_discord_welcome_tick(void);
 
 void config_screen_toast(const char *text) {
 	toast_push(text);
@@ -5058,6 +5059,7 @@ int config_screen_has_toast(void) {
 	/* A finished background cloud upload/download reports here. */
 	if (pvz2_cloud_poll_result(g_cloud_status, sizeof(g_cloud_status))) toast_take_cloud_status();
 	pvz2_invite_tick();
+	pvz2_discord_welcome_tick();
 	return g_toasts.empty() ? 0 : 1;
 }
 

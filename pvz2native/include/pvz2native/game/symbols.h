@@ -267,6 +267,13 @@ struct GameSymbols {
          * off (made a NOP) and the BL to the AgeGate check (made MOV R0,#1), so the button is always there. */
         std::uint32_t social_button_switch_branch;
         std::uint32_t social_button_agegate_call;
+        /* 4.5.2 only: the Facebook box of the "Welcome!" window, turned into a Discord sign-in (discord_welcome.h).
+         * `_update_fn`(this) builds the box again when the byte at this+0x8c (signed in?) is not what the Facebook
+         * driver says; `_click_at` is, in its button handler, the CMP R0,#0 after the "online?" check that comes
+         * before the driver's login; `_disable_at` is the MOV R1,#1 that greys the box until the profile has a name. */
+        std::uint32_t welcome_box_update_fn;
+        std::uint32_t welcome_box_click_at;
+        std::uint32_t welcome_box_disable_at;
         /* 6.6.1 only: UIWorldMapNewsButton::Draw vtable slot (slot 26) and its original UIWidget::Draw target.
          * Hooked so the port knows every frame when the WorldMap / PlayModes top HUD bar is visible and draws
          * a native Friends button next to the News button. */
@@ -319,6 +326,8 @@ struct GameSymbols {
          * answers its own levels' lines here. `*_push` is each function's first instruction. 0 = not mapped. */
         std::uint32_t text_exists_fn, text_exists_push;
         std::uint32_t text_translate_fn, text_translate_push;
+        /* 4.5.2 only: the same translate taking the key as a wchar_t * (same first instruction). */
+        std::uint32_t text_translate_cstr_fn;
         /* 4.5.2 only: StarChallengePlantBeforeLine, so the sandbox can choose its tiles. In the loop that puts the
          * mold down: `cmp r0, #5` with r5 = 0x174 + 4 * (column * 5 + row), where a tile is skipped and where it
          * is covered. In the "can this be planted" check: `cmp r1, r7` with r5 -> {column, row}, where it is

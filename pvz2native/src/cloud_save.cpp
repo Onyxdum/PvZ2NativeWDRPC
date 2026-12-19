@@ -2158,7 +2158,8 @@ extern "C" void pvz2_cloud_save_config(void) {
     }
 }
 
-extern "C" bool pvz2_cloud_start_provider_auth(char *status_out, size_t status_cap, const char *locale) {
+/* Listens for the browser's answer and opens the sign-in page `build_url` gives. */
+static void start_auth(const char *locale, std::string (*build_url)()) {
     if (!g_inited) pvz2_cloud_init();
     get_cloud_strings(locale);
     pvz2_cloud_sync_local_discord(false, nullptr, 0, locale);
@@ -2172,16 +2173,19 @@ extern "C" bool pvz2_cloud_start_provider_auth(char *status_out, size_t status_c
         }
     }
 
+    SDL_OpenURL(build_url().c_str());
+}
+
+extern "C" void pvz2_cloud_start_discord_auth(const char *locale) {
+    start_auth(locale, build_discord_oauth_url);
+}
+
+extern "C" bool pvz2_cloud_start_provider_auth(char *status_out, size_t status_cap, const char *locale) {
+    if (!g_inited) pvz2_cloud_init();
     const int prov = g_cfg.provider;
-    std::string url;
-    if (prov == PVZ2_CLOUD_GDRIVE) {
-        url = build_google_oauth_url();
-    } else if (prov == PVZ2_CLOUD_GIST) {
-        url = build_github_oauth_url();
-    } else {
-        url = build_discord_oauth_url();
-    }
-    SDL_OpenURL(url.c_str());
+    start_auth(locale, prov == PVZ2_CLOUD_GDRIVE ? build_google_oauth_url
+                       : prov == PVZ2_CLOUD_GIST ? build_github_oauth_url
+                                                 : build_discord_oauth_url);
 
     if (status_out && status_cap > 0) {
         status_out[0] = '\0';
