@@ -23,6 +23,7 @@
 #include <pvz2native/host_paths.h>
 #include <pvz2native/input/gamepad.h>
 #include <pvz2native/steam_shortcut.h>
+#include <pvz2native/millennium_setup.h>
 #include <pvz2native/presence.h>
 #include <pvz2native/version_select.h>
 #include <pvz2native/first_boot_wizard.h>
@@ -2423,6 +2424,7 @@ static std::vector<Item> build_items(Screen screen, const Strings *str) {
         items.push_back({str->cloud_export_local, true, false, false, ""});
         items.push_back({str->cloud_import_local, true, false, false, ""});
         items.push_back({str->steam_add, true, false, false, ""});
+        items.push_back({pvz2_millennium_settings_label(g_edit.locale), true, false, false, ""});
 
         /* What the actions above report, and the local Discord connection, are notifications (see
          * toast_push), not rows. The Discord row stays only while Discord is not connected, as the
@@ -4147,6 +4149,8 @@ static void handle_event(const SDL_Event *e) {
 		ritems.push_back({true, false,false,false, 11,0,0,0,0,nullptr,nullptr,nullptr});
 		ritems.push_back({true, false,false,false, 12,0,0,0,0,nullptr,nullptr,nullptr});
 		ritems.push_back({true, false,false,false, 13,0,0,0,0,nullptr,nullptr,nullptr});
+		/* 16=Steam achievements through Millennium (as in build_items) */
+		ritems.push_back({true, false,false,false, 16,0,0,0,0,nullptr,nullptr,nullptr});
 		/* 10=Connect the local Discord -- only while it is not connected, as in build_items */
 		if (!local_discord_connected(nullptr, 0)) {
 			ritems.push_back({true, false,false,false, 10,0,0,0,0,nullptr,nullptr,nullptr});
@@ -4588,6 +4592,10 @@ static void handle_event(const SDL_Event *e) {
 					} else if (act == 13) {
 						play_sound(g_snd_confirm);
 						pvz2_add_to_steam(g_cloud_status, sizeof(g_cloud_status), g_edit.locale);
+						toast_take_cloud_status();
+					} else if (act == 16) {
+						play_sound(g_snd_confirm);
+						pvz2_millennium_setup_interactive(g_cloud_status, sizeof(g_cloud_status), g_edit.locale);
 						toast_take_cloud_status();
 					} else if (act == 8) {
 						play_sound(g_snd_confirm);

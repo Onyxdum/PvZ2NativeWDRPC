@@ -36,6 +36,7 @@ extern void pvz2_joust_live_shutdown(void);
 #include <pvz2native/log.h>
 #include <pvz2native/save_dates.h>
 #include <pvz2native/steam_shortcut.h>
+#include <pvz2native/millennium_setup.h>
 #include <pvz2native/updater.h>
 #include <pvz2native/version_select.h>
 
@@ -2061,6 +2062,7 @@ int main(int argc, char **argv) {
         SDL_snprintf(loaded_version, sizeof(loaded_version), "%s", pvz2_version_active());
     }
     pvz2_check_steam_shortcut_prompt();
+    pvz2_millennium_startup(); /* Steam achievements via Millennium: asks once, also right after the wizard */
     friends_register_url_protocol();
     pvz2_check_updates_async();
 
