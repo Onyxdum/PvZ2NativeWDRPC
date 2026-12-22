@@ -1227,6 +1227,7 @@ void achievements_reset_completed(void) {
     g_completed.clear();
     g_store_loaded = true;
     store_save_locked();
+    pvz2native::achievements_export::reset_local();
     pvz2native::achievements_export::request({});
 }
 

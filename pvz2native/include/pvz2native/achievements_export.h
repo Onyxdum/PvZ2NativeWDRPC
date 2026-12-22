@@ -13,6 +13,9 @@ namespace achievements_export {
 /* Records the first unlock time of a catalog id (userdata/achievement_times.txt). */
 void record_unlock(const char *catalog_id);
 
+/* Forgets the local unlock times (the game asked to reset its achievements). The server keeps its count. */
+void reset_local();
+
 /* Writes the file again in the background with these unlocked catalog ids. Cheap to call often:
  * requests made while a write is running are folded into one more write. */
 void request(const std::vector<std::string> &unlocked_catalog_ids);

@@ -2,27 +2,41 @@
  *
  * <folder>/pvz2native.json      the game and every catalog achievement (6 languages, unlock state/time)
  * <folder>/pvz2native/icons/    one PNG per achievement, taken once from the exe's own resources
- * userdata/achievement_times.txt "catalog_id<TAB>unix seconds" of unlocks seen by this port
+ * userdata/achievement_times.txt "catalog_id<TAB>unix seconds" of unlocks seen by this port. It lives outside
+ *                                the game's save: an achievement listed here stays unlocked in the file even if
+ *                                the save is deleted, replaced or older (like Steam), until the game resets them.
  *
  * <folder> = $NONSTEAM_ACHIEVEMENTS_DIR, else %APPDATA%\NonSteamAchievements (Windows),
  * else $XDG_DATA_HOME/NonSteamAchievements (default ~/.local/share/NonSteamAchievements).
- * The JSON is written to a temporary file and renamed over the old one, on a worker thread. */
+ * The JSON is written to a temporary file and renamed over the old one, on a worker thread.
+ *
+ * Global percentages: with a linked Discord account the unlocked ids are also sent to the cloud server
+ * (POST <server>/achievements/v1/report); the file names the public totals (<server>/achievements/v1/
+ * pvz2native.json) in "stats", which the plugin shows as Steam's "x % of players" line. */
 
 #include <pvz2native/achievements_export.h>
 #include <pvz2native/achievement_catalog.h>
+#include <pvz2native/cloud_save.h>
 #include <pvz2native/host_assets.h>
+#include <pvz2native/log.h>
 
 #include <SDL.h>
 
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <sys/wait.h>
+#include <unistd.h>
 #endif
 
 #define STB_IMAGE_WRITE_STATIC
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
 
+#include <cctype>
+#include <algorithm>
 #include <condition_variable>
+#include <cstring>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -188,7 +202,103 @@ void export_icons(const fs::path &dir) {
     if (written) std::fprintf(stderr, "[achievements] exported %d icon(s) to %s\n", written, to_utf8(dir).c_str());
 }
 
+/* The cloud server (Settings > Cloud save), without a trailing slash. */
+std::string server_base() {
+    const Pvz2CloudConfig *c = pvz2_cloud_config();
+    std::string base = (c && c->nas_server_url[0]) ? c->nas_server_url : PVZ2_DEFAULT_NAS_SERVER_URL;
+    while (!base.empty() && base.back() == '/') base.pop_back();
+    return base;
+}
+
+bool plain(const char *s, const char *extra) {
+    if (!s || !*s) return false;
+    for (const char *p = s; *p; ++p)
+        if (!std::isalnum((unsigned char)*p) && !std::strchr(extra, *p)) return false;
+    return true;
+}
+
+/* Runs curl with these arguments (no shell); true when it exits with 0. */
+bool run_curl(const std::vector<std::string> &args) {
+#ifdef _WIN32
+    std::string cmd = "curl.exe";
+    for (const std::string &a : args) cmd += " \"" + a + "\"";
+    STARTUPINFOA si{};
+    PROCESS_INFORMATION pi{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    std::vector<char> buf(cmd.begin(), cmd.end());
+    buf.push_back('\0');
+    if (!CreateProcessA(nullptr, buf.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
+        return false;
+    DWORD code = 1;
+    if (WaitForSingleObject(pi.hProcess, 30000) == WAIT_TIMEOUT) TerminateProcess(pi.hProcess, 28);
+    else GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return code == 0;
+#else
+    std::vector<char *> argv;
+    argv.push_back(const_cast<char *>("curl"));
+    for (const std::string &a : args) argv.push_back(const_cast<char *>(a.c_str()));
+    argv.push_back(nullptr);
+    pid_t pid = fork();
+    if (pid < 0) return false;
+    if (pid == 0) {
+        execvp("curl", argv.data());
+        _exit(127);
+    }
+    int status = 0;
+    return waitpid(pid, &status, 0) >= 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+#endif
+}
+
+/* Sends the unlocked ids to the cloud server, as the linked Discord account (nothing without one). */
+void report_unlocks(const std::vector<std::string> &unlocked) {
+    const Pvz2CloudConfig *c = pvz2_cloud_config();
+    if (!c || !plain(c->auth_discord_id, "") || !plain(c->auth_discord_token, "._-")) return;
+    const std::string base = server_base();
+    if (!plain(base.c_str(), ":/._-")) return; /* goes on curl's command line */
+    std::ostringstream body;
+    body << "{\"game\": \"pvz2native\", \"unlocked\": [";
+    for (std::size_t i = 0; i < unlocked.size(); ++i) {
+        if (i) body << ", ";
+        json_str(body, unlocked[i].c_str());
+    }
+    body << "]}";
+    std::error_code ec;
+    const fs::path tmp = fs::temp_directory_path(ec) / "pvz2_achievements_report.json";
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        if (!(f << body.str())) return;
+    }
+    const bool ok = run_curl({"-fsS", "-m", "20", "-o", fs::path(tmp).concat(".out").string(), "-X", "POST",
+                              "-H", "Content-Type: application/json",
+                              "-H", std::string("X-Discord-Id: ") + c->auth_discord_id,
+                              "-H", std::string("Authorization: Bearer ") + c->auth_discord_token,
+                              "--data-binary", "@" + tmp.string(), base + "/achievements/v1/report"});
+    fs::remove(tmp, ec);
+    fs::remove(fs::path(tmp).concat(".out"), ec);
+    pvz2_log("[achievements] report of %d unlocked to %s: %s", (int)unlocked.size(), base.c_str(), ok ? "ok" : "failed");
+}
+
+/* Notes every unlocked id the times file does not have yet (time 0 = unknown date), so unlocks from
+ * before this file existed also outlive the save. Caller does not hold g_mtx. */
+void remember(const std::vector<std::string> &unlocked) {
+    std::lock_guard<std::mutex> lk(g_mtx);
+    const std::map<std::string, long long> times = load_times();
+    std::string add;
+    for (const std::string &id : unlocked)
+        if (!times.count(id) && add.find(id + "\t") == std::string::npos) add += id + "\t0\n";
+    if (add.empty()) return;
+    std::error_code ec;
+    fs::create_directories("userdata", ec);
+    std::ofstream f(kTimesPath, std::ios::app);
+    f << add;
+}
+
 void write_file(const std::vector<std::string> &unlocked, bool icons) {
+    remember(unlocked);
     const fs::path dir = folder();
     if (dir.empty()) return;
     std::error_code ec;
@@ -196,8 +306,9 @@ void write_file(const std::vector<std::string> &unlocked, bool icons) {
     if (ec) return;
     if (icons) export_icons(dir / "pvz2native" / "icons");
 
-    const std::set<std::string> done(unlocked.begin(), unlocked.end());
     const std::map<std::string, long long> times = load_times();
+    std::set<std::string> done(unlocked.begin(), unlocked.end());
+    for (const auto &t : times) done.insert(t.first); /* unlocks stay, whatever the save says now */
 
     std::ostringstream o;
     o << "{\n  \"format\": \"nonsteam-achievements/1\",\n";
@@ -205,7 +316,9 @@ void write_file(const std::vector<std::string> &unlocked, bool icons) {
     o << "    \"aliases\": [\"PvZ2Native\", \"PvZ2 Native\", \"Plants vs Zombies 2\"],\n";
     o << "    \"exe\": ";
     json_str(o, to_utf8(exe_path()).c_str());
-    o << "\n  },\n  \"achievements\": [\n";
+    o << "\n  },\n  \"stats\": {\"url\": ";
+    json_str(o, (server_base() + "/achievements/v1/pvz2native.json").c_str());
+    o << "},\n  \"achievements\": [\n";
     for (int i = 0; i < kAchievementCount; ++i) {
         const AchievementDef &a = kAchievements[i];
         const bool is_done = done.count(a.id) != 0;
@@ -244,6 +357,14 @@ void worker() {
         g_icons_done = true;
         lk.unlock();
         write_file(unlocked, icons);
+        std::vector<std::string> all = unlocked;
+        for (const auto &t : load_times())
+            for (int i = 0; i < kAchievementCount; ++i)
+                if (t.first == kAchievements[i].id && std::find(all.begin(), all.end(), t.first) == all.end()) {
+                    all.push_back(t.first);
+                    break;
+                }
+        report_unlocks(all);
         lk.lock();
     }
     g_worker = false;
@@ -260,6 +381,12 @@ void record_unlock(const char *catalog_id) {
     fs::create_directories("userdata", ec);
     std::ofstream f(kTimesPath, std::ios::app);
     f << catalog_id << '\t' << static_cast<long long>(std::time(nullptr)) << '\n';
+}
+
+void reset_local() {
+    std::lock_guard<std::mutex> lk(g_mtx);
+    std::error_code ec;
+    fs::remove(kTimesPath, ec);
 }
 
 void request(const std::vector<std::string> &unlocked_catalog_ids) {

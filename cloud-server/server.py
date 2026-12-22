@@ -192,6 +192,90 @@ def discord_user_name(token: str, expected_id: str, fallback_name: str = ""):
     return None
 
 
+# --- Achievement statistics ("Non-Steam Achievements" plugin) ------------------------------------------
+#
+# The port reports which achievements a Discord account has (POST /achievements/v1/report, same auth as
+# Battlez); anyone can read the totals (GET /achievements/v1/<game>.json), which the Millennium plugin turns
+# into Steam's "x % of players have this achievement" line. One list per account and game, so repeating a
+# report never inflates the numbers; only counts are published, never accounts. Like Steam, an unlock stays:
+# a report only ever ADDS ids (a deleted, replaced or older save must not take achievements away).
+ACH_FILE = os.path.join(DATA_DIR, "_achievements.json")
+ACH_GAMES = {"pvz2native"}
+ACH_ID_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")
+ACH_MAX_IDS = 500
+ACH_RATE_MAX_REQ = 60
+ACH_LOCK = threading.Lock()
+ACH_DATA = None
+ACH_PUBLIC_CACHE = {}  # game -> (data version, encoded body)
+ACH_VERSION = 0
+
+
+def ach_load():
+    global ACH_DATA
+    if ACH_DATA is None:
+        try:
+            with open(ACH_FILE, "r", encoding="utf-8") as f:
+                ACH_DATA = json.load(f)
+        except (OSError, ValueError):
+            ACH_DATA = {}
+        ACH_DATA.setdefault("games", {})
+    return ACH_DATA
+
+
+def ach_save():
+    tmp = ACH_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(ACH_DATA, f, separators=(",", ":"))
+    os.replace(tmp, ACH_FILE)
+
+
+def ach_report(discord_id, body):
+    """Stores the account's unlocked achievement ids for one game. Returns (HTTP status, answer)."""
+    game = str(body.get("game", ""))
+    ids = body.get("unlocked")
+    if game not in ACH_GAMES:
+        return 404, {"error": "unknown_game"}
+    if not isinstance(ids, list) or len(ids) > ACH_MAX_IDS or not all(isinstance(i, str) and ACH_ID_RE.match(i) for i in ids):
+        return 400, {"error": "bad_list"}
+    global ACH_VERSION
+    with ACH_LOCK:
+        data = ach_load()
+        players = data["games"].setdefault(game, {}).setdefault("players", {})
+        entry = players.get(discord_id)
+        new = sorted(set(ids) | set((entry or {}).get("unlocked", [])))
+        if not entry or entry.get("unlocked") != new:
+            players[discord_id] = {"unlocked": new, "ts": int(time.time())}
+            ACH_VERSION += 1
+            ach_save()
+        else:
+            entry["ts"] = int(time.time())
+    return 200, {"ok": True}
+
+
+def ach_public(game):
+    """The public totals of one game: {"format", "game", "players", "updated", "percentages": {id: %}}."""
+    with ACH_LOCK:
+        cached = ACH_PUBLIC_CACHE.get(game)
+        if cached and cached[0] == ACH_VERSION:
+            return cached[1]
+        players = ach_load()["games"].get(game, {}).get("players", {})
+        counts = {}
+        for entry in players.values():
+            for i in entry.get("unlocked", []):
+                counts[i] = counts.get(i, 0) + 1
+        total = len(players)
+        out = {
+            "format": "nonsteam-achievements-stats/1",
+            "game": game,
+            "players": total,
+            "updated": int(time.time()),
+            "percentages": {i: round(100.0 * n / total, 1) for i, n in sorted(counts.items())} if total else {},
+        }
+        body = json.dumps(out, separators=(",", ":")).encode("utf-8")
+        ACH_PUBLIC_CACHE[game] = (ACH_VERSION, body)
+        return body
+
+
 # --- Battlez ("Joust" inside the game) ---------------------------------------------------------------
 #
 # The game's own Battlez client talks to /joust/v1/<route> (the port forwards it here with the player's
@@ -3092,7 +3176,37 @@ class SaveHandler(BaseHTTPRequestHandler):
             return
         self._send_json(404, {"error": "not_found"})
 
+    def _achievements_report(self):
+        """POST /achievements/v1/report {"game", "unlocked": [ids]} as the Discord account in X-Discord-Id +
+        Authorization (the token is checked like Battlez's)."""
+        if not self._check_rate_limit("achievements", ACH_RATE_MAX_REQ):
+            self._send_json(429, {"error": "rate_limit_exceeded"})
+            return
+        discord_id = self.headers.get("X-Discord-Id", "").strip()
+        auth = self.headers.get("Authorization", "").strip()
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        if length <= 0 or length > 65536:
+            self._send_json(413 if length > 0 else 400, {"error": "bad_body"})
+            return
+        raw = self.rfile.read(length)
+        if not VALID_ID_RE.match(discord_id) or not auth.lower().startswith("bearer ") or \
+                discord_user_name(auth[7:].strip(), discord_id) is None:
+            self._send_json(401, {"error": "not_signed_in"})
+            return
+        try:
+            body, _ = json.JSONDecoder().raw_decode(raw.decode("utf-8", "replace").strip())
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            self._send_json(400, {"error": "bad_json"})
+            return
+        code, answer = ach_report(discord_id, body)
+        self._send_json(code, answer)
+
     def do_POST(self):
+        if self.path.split("?", 1)[0] == "/achievements/v1/report":
+            self._achievements_report()
+            return
         if self.path.startswith("/joust/v1/"):
             self._joust("POST")
             return
@@ -3380,6 +3494,22 @@ class SaveHandler(BaseHTTPRequestHandler):
 
         if self.path.startswith("/joust/v1/"):
             self._joust("GET")
+            return
+        if self.path.split("?", 1)[0].startswith("/achievements/v1/") and self.path.split("?", 1)[0].endswith(".json"):
+            game = self.path.split("?", 1)[0][len("/achievements/v1/"):-len(".json")]
+            if game not in ACH_GAMES:
+                self._send_json(404, {"error": "unknown_game"})
+            elif not self._check_rate_limit("achievements", ACH_RATE_MAX_REQ):
+                self._send_json(429, {"error": "rate_limit_exceeded"})
+            else:
+                body = ach_public(game)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "public, max-age=300")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(body)
             return
         if self.path.startswith("/friends/v1/"):
             self._friends("GET")
