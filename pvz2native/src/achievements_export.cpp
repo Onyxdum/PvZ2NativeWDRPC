@@ -1,6 +1,8 @@
 /* achievements_export.cpp — local achievements as a "nonsteam-achievements/1" file.
  *
- * <folder>/pvz2native.json      the game and every catalog achievement (6 languages, unlock state/time)
+ * <folder>/com.onyxdum.pvz2native.json   the game and every catalog achievement (6 languages, unlock state/time);
+ *                                named like a reversed domain so no other game picks the same file name
+ *                                (builds before this wrote pvz2native.json: it is removed once the new one exists)
  * <folder>/pvz2native/icons/    one PNG per achievement, taken once from the exe's own resources
  * userdata/achievement_times.txt "catalog_id<TAB>unix seconds" of unlocks seen by this port. It lives outside
  *                                the game's save: an achievement listed here stays unlocked in the file even if
@@ -336,8 +338,8 @@ void write_file(const std::vector<std::string> &unlocked, bool icons) {
     }
     o << "  ]\n}\n";
 
-    const fs::path target = dir / "pvz2native.json";
-    const fs::path tmp = dir / "pvz2native.json.tmp";
+    const fs::path target = dir / "com.onyxdum.pvz2native.json";
+    const fs::path tmp = dir / "com.onyxdum.pvz2native.json.tmp";
     {
         std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
         if (!f) return;
@@ -345,7 +347,11 @@ void write_file(const std::vector<std::string> &unlocked, bool icons) {
         if (!f) return;
     }
     fs::rename(tmp, target, ec);
-    if (ec) std::fprintf(stderr, "[achievements] could not write %s: %s\n", to_utf8(target).c_str(), ec.message().c_str());
+    if (ec) {
+        std::fprintf(stderr, "[achievements] could not write %s: %s\n", to_utf8(target).c_str(), ec.message().c_str());
+        return;
+    }
+    fs::remove(dir / "pvz2native.json", ec); /* the old name, from earlier builds: would compete for the same game */
 }
 
 void worker() {
