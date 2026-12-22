@@ -21,6 +21,21 @@ const char *pvz2_millennium_settings_label(const char *locale);
 /* Settings row action: asks, installs, explains. A short result line goes to status. */
 void pvz2_millennium_setup_interactive(char *status, int status_cap, const char *locale);
 
+/* The same offer as a page of the setup wizard: whether to ask, the question, the two button labels, and the
+ * answer (yes downloads and installs, which takes a while: call it off the main thread). What to tell the
+ * player goes to `said`. */
+int pvz2_millennium_should_ask(void);
+const char *pvz2_millennium_question(const char *locale);
+const char *pvz2_millennium_button(int yes, const char *locale);
+void pvz2_millennium_answer(int yes, char *said, int said_cap, const char *locale);
+
+/* The page after installing the plugin: turn off the port's own unlock popup, now that Steam shows one?
+ * Asked only when the plugin is in place and the popup is on; the answer is
+ * pvz2_config_update_achievement_notifications(0). */
+int pvz2_millennium_should_ask_popup(void);
+const char *pvz2_millennium_popup_question(const char *locale);
+const char *pvz2_millennium_popup_button(int turn_off, const char *locale);
+
 #ifdef __cplusplus
 }
 #endif

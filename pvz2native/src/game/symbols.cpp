@@ -16,6 +16,10 @@
 
 #include <cstddef>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
 
 namespace pvz2native {
 
@@ -470,6 +474,48 @@ bool matches(const pvz2_elf_image_t *img, const GameSymbols &v) {
 }  // namespace
 
 const GameSymbols &sym() { return *g_active; }
+
+const char *game_symbols_identify_file(const char *so_path) {
+    if (so_path == nullptr || !so_path[0]) return nullptr;
+    const std::string utf8(so_path);
+    std::ifstream f(std::filesystem::path(std::u8string(utf8.begin(), utf8.end())), std::ios::binary);
+    if (!f) return nullptr;
+    /* 32-bit little-endian ELF: a .so offset is a virtual address; the PT_LOAD segment holding it says
+     * where those bytes are in the file. */
+    unsigned char eh[52] = {};
+    if (!f.read(reinterpret_cast<char *>(eh), sizeof(eh)) || std::memcmp(eh, "\x7f" "ELF", 4) != 0 || eh[4] != 1 ||
+        eh[5] != 1)
+        return nullptr;
+    const auto u32 = [](const unsigned char *p) { return (std::uint32_t)p[0] | (std::uint32_t)p[1] << 8 |
+                                                         (std::uint32_t)p[2] << 16 | (std::uint32_t)p[3] << 24; };
+    const std::uint32_t phoff = u32(eh + 28);
+    const unsigned phentsize = (unsigned)(eh[42] | eh[43] << 8), phnum = (unsigned)(eh[44] | eh[45] << 8);
+    if (phentsize < 32 || phnum == 0 || phnum > 64) return nullptr;
+    std::vector<unsigned char> ph((std::size_t)phentsize * phnum);
+    f.seekg(phoff);
+    if (!f.read(reinterpret_cast<char *>(ph.data()), (std::streamsize)ph.size())) return nullptr;
+    const auto at = [&](std::uint32_t offset) -> std::uint64_t {
+        for (unsigned i = 0; i < phnum; ++i) {
+            const unsigned char *p = &ph[(std::size_t)i * phentsize];
+            if (u32(p) != 1 /* PT_LOAD */) continue;
+            const std::uint32_t file_off = u32(p + 4), vaddr = u32(p + 8), filesz = u32(p + 16);
+            if (offset < vaddr || (std::uint64_t)offset + 8 > (std::uint64_t)vaddr + filesz) continue;
+            unsigned char b[8] = {};
+            f.clear();
+            f.seekg((std::streamoff)file_off + (offset - vaddr));
+            if (!f.read(reinterpret_cast<char *>(b), 8)) return 0;
+            std::uint64_t v = 0;
+            std::memcpy(&v, b, 8);
+            return v;
+        }
+        return 0;
+    };
+    for (const GameSymbols &v : kVersions)
+        if (v.native.on_draw_frame != 0 && at(v.native.on_draw_frame) == v.fingerprint_draw_frame &&
+            at(v.native.game_app_initialize) == v.fingerprint_game_app_init)
+            return v.version;
+    return nullptr;
+}
 
 bool game_symbols_detect(const pvz2_elf_image_t *img) {
     if (img == nullptr) return false;

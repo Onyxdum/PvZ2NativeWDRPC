@@ -2257,6 +2257,28 @@ extern "C" int pvz2_config_update_discord_enabled(int enabled) {
     return 1;
 }
 
+extern "C" int pvz2_config_update_achievement_notifications(int enabled) {
+    g_config.achievement_notifications = enabled ? 1 : 0;
+
+    char *base = pvz2_host_data_path();
+    if (!base) return 0;
+    const std::string ini_path = std::string(base) + "config.ini";
+    SDL_free(base);
+
+    std::vector<std::string> lines;
+    if (FILE *f = std::fopen(ini_path.c_str(), "rb")) {
+        char buf[512];
+        while (std::fgets(buf, sizeof(buf), f)) lines.push_back(buf);
+        std::fclose(f);
+    }
+    patch_ini_section_key(lines, "game", "achievement_notifications", enabled ? "1" : "0");
+    FILE *f = std::fopen(ini_path.c_str(), "wb");
+    if (!f) return 0;
+    for (const auto &l : lines) std::fputs(l.c_str(), f);
+    std::fclose(f);
+    return 1;
+}
+
 extern "C" int pvz2_config_update_gamepad_stick_param(int which, float value, int persist) {
     if (which == 0) {
         if (value < 0.05f) value = 0.05f;

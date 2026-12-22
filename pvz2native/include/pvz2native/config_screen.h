@@ -77,6 +77,10 @@ int config_screen_pad_button(int sdl_controller_button);
  * "remember my choice" checkbox, in and out. */
 int config_screen_run_version_picker(SDL_Window *window, int *remember_io, void (*paint_background)(void));
 
+/* First-boot setup wizard (first_boot_wizard.h) on the settings panel, the same way. Blocks until it ends:
+ * 1 = a version was installed (its name in ver_out), -1 = the player left. */
+int config_screen_run_setup(SDL_Window *window, void (*paint_background)(void), char *ver_out, int ver_cap);
+
 /* Render the config screen overlay. Must be called each frame while open,
  * after the game has rendered its frame but before SDL_GL_SwapWindow. */
 void config_screen_draw(SDL_Window *window);

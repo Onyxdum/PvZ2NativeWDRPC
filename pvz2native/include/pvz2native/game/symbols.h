@@ -418,6 +418,10 @@ extern const char *const kGameAppClass;
  * mismatch) if unrecognized; callers must abort rather than boot with wrong offsets. */
 bool game_symbols_detect(const pvz2_elf_image_t *img);
 
+/* The same check on a libPVZ2.so file that is not loaded (the setup wizard): the version it is ("4.5.2",
+ * "6.6.1", ...), or nullptr when it is no build in kVersions. Reads the two fingerprints from the file. */
+const char *game_symbols_identify_file(const char *so_path);
+
 /* Active symbol table (all zeroes / version "unknown" before detect succeeds). */
 const GameSymbols &sym();
 

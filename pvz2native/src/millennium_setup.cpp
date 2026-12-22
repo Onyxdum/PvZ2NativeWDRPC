@@ -57,7 +57,8 @@ const char *kLinuxGuide = "https://docs.steambrew.app/users/getting-started/inst
 enum Txt {
     T_TITLE, T_LABEL, T_PROMPT_NEW, T_PROMPT_HAS, T_YES, T_NO, T_DONE_ENABLED, T_DONE_MANUAL,
     T_WIN_INSTALLER, T_WIN_INSTALLER_FAIL, T_LINUX_MANUAL, T_FAIL, T_NO_STEAM,
-    T_ST_DONE, T_ST_INSTALLER, T_ST_LINUX, T_ST_FAIL, T_ST_NO_STEAM, T_COUNT
+    T_ST_DONE, T_ST_INSTALLER, T_ST_LINUX, T_ST_FAIL, T_ST_NO_STEAM,
+    T_POPUP_QUESTION, T_POPUP_OFF, T_POPUP_KEEP, T_COUNT
 };
 
 const char *const kText[6][T_COUNT] = {
@@ -90,6 +91,11 @@ const char *const kText[6][T_COUNT] = {
         "Steam was not found on this computer.",
         "Steam achievements plugin installed.", "Millennium installer opened.", "Plugin ready: install Millennium from its guide.",
         "Could not download the plugin.", "Steam not found.",
+        "With the plugin, Steam shows its own notice when you unlock an achievement. Do you want to turn off this "
+        "game's own notice, so you do not get two?\n\n"
+        "Steam's notice only appears while Steam is open and the plugin is on. You can change this at any time in "
+        "Settings > Achievement Notifications.",
+        "Only Steam's", "Keep both",
     },
     { /* es */
         "Logros en Steam (Millennium)",
@@ -120,6 +126,11 @@ const char *const kText[6][T_COUNT] = {
         "No se encontró Steam en este ordenador.",
         "Plugin de logros de Steam instalado.", "Instalador de Millennium abierto.", "Plugin listo: instala Millennium con su guía.",
         "No se pudo descargar el plugin.", "No se encontró Steam.",
+        "Con el plugin, Steam muestra su propio aviso cuando consigues un logro. ¿Quieres desactivar el aviso del "
+        "juego, para que no salgan dos?\n\n"
+        "El aviso de Steam solo sale con Steam abierto y el plugin activado. Puedes cambiarlo cuando quieras en "
+        "Ajustes > Notificaciones de logros.",
+        "Solo el de Steam", "Mantener los dos",
     },
     { /* fr */
         "Succès dans Steam (Millennium)",
@@ -150,6 +161,11 @@ const char *const kText[6][T_COUNT] = {
         "Steam est introuvable sur cet ordinateur.",
         "Plugin des succès Steam installé.", "Installateur de Millennium ouvert.", "Plugin prêt : installe Millennium avec son guide.",
         "Impossible de télécharger le plugin.", "Steam introuvable.",
+        "Avec le plugin, Steam affiche sa propre notification quand tu débloques un succès. Veux-tu désactiver celle "
+        "du jeu, pour ne pas en voir deux ?\n\n"
+        "La notification de Steam n'apparaît que si Steam est ouvert et le plugin activé. Tu peux changer cela à tout "
+        "moment dans Paramètres > Notifications de succès.",
+        "Seulement Steam", "Garder les deux",
     },
     { /* de */
         "Steam-Erfolge (Millennium)",
@@ -180,6 +196,11 @@ const char *const kText[6][T_COUNT] = {
         "Steam wurde auf diesem Computer nicht gefunden.",
         "Steam-Erfolge-Plugin installiert.", "Millennium-Installer geöffnet.", "Plugin bereit: Millennium per Anleitung installieren.",
         "Plugin konnte nicht geladen werden.", "Steam nicht gefunden.",
+        "Mit dem Plugin zeigt Steam eine eigene Meldung, wenn du einen Erfolg freischaltest. Möchtest du die "
+        "Meldung des Spiels ausschalten, damit nicht zwei erscheinen?\n\n"
+        "Die Meldung von Steam erscheint nur, wenn Steam geöffnet und das Plugin aktiv ist. Du kannst das "
+        "jederzeit unter Einstellungen > Erfolgs-Benachrichtigungen ändern.",
+        "Nur die von Steam", "Beide behalten",
     },
     { /* pt */
         "Conquistas na Steam (Millennium)",
@@ -209,6 +230,11 @@ const char *const kText[6][T_COUNT] = {
         "A Steam não foi encontrada neste computador.",
         "Plugin de conquistas da Steam instalado.", "Instalador do Millennium aberto.", "Plugin pronto: instale o Millennium pelo guia.",
         "Não foi possível baixar o plugin.", "Steam não encontrada.",
+        "Com o plugin, a Steam mostra o aviso dela quando você desbloqueia uma conquista. Quer desativar o aviso "
+        "do próprio jogo, para não receber dois?\n\n"
+        "O aviso da Steam só aparece com a Steam aberta e o plugin ativado. Você pode mudar isso quando quiser nas "
+        "Configurações > Notificações de conquistas.",
+        "Só o da Steam", "Manter os dois",
     },
     { /* it */
         "Obiettivi su Steam (Millennium)",
@@ -238,6 +264,11 @@ const char *const kText[6][T_COUNT] = {
         "Steam non è stato trovato su questo computer.",
         "Plugin degli obiettivi Steam installato.", "Installer di Millennium aperto.", "Plugin pronto: installa Millennium con la guida.",
         "Impossibile scaricare il plugin.", "Steam non trovato.",
+        "Con il plugin, Steam mostra la sua notifica quando sblocchi un obiettivo. Vuoi disattivare la notifica del "
+        "gioco, per non riceverne due?\n\n"
+        "La notifica di Steam compare solo con Steam aperto e il plugin attivo. Puoi cambiare questa scelta quando "
+        "vuoi in Impostazioni > Notifiche obiettivi.",
+        "Solo quella di Steam", "Tieni entrambe",
     },
 };
 
@@ -609,18 +640,23 @@ void message(int lang, const char *text, Uint32 flags = SDL_MESSAGEBOX_INFORMATI
     SDL_ShowSimpleMessageBox(flags, tx(lang, T_TITLE), text, nullptr);
 }
 
-bool ask(int lang, const char *text) {
+bool ask(int lang, const char *text, const char *yes = nullptr, const char *no = nullptr) {
     const SDL_MessageBoxButtonData buttons[] = {
-        {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, tx(lang, T_YES)},
-        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, tx(lang, T_NO)},
+        {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, yes ? yes : tx(lang, T_YES)},
+        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, no ? no : tx(lang, T_NO)},
     };
     const SDL_MessageBoxData data = {SDL_MESSAGEBOX_INFORMATION, nullptr, tx(lang, T_TITLE), text, 2, buttons, nullptr};
     int id = 0;
     return SDL_ShowMessageBox(&data, &id) == 0 && id == 1;
 }
 
-/* The whole setup after a yes. Returns the short status line. */
-const char *run_setup(int lang, const fs::path &steam) {
+/* The whole setup after a yes. Returns the short status line. With `said`, what to tell the player goes there
+ * instead of into message boxes (the setup wizard shows it on its own page). */
+const char *run_setup(int lang, const fs::path &steam, std::string *said = nullptr) {
+    auto message = [&](int l, const char *text, Uint32 flags = SDL_MESSAGEBOX_INFORMATION) {
+        if (said) *said = text;
+        else ::message(l, text, flags);
+    };
     ini_set_flag("asked_millennium");
     ini_set_flag("millennium_plugin");
     const bool had_millennium = millennium_installed(steam);
@@ -650,6 +686,14 @@ const char *run_setup(int lang, const fs::path &steam) {
     return tx(lang, T_ST_DONE);
 }
 
+/* After installing the plugin: Steam's notice and the port's own would both appear for each unlock. */
+void ask_popup(int lang, const fs::path &steam) {
+    const pvz2_config_t *cfg = pvz2_config();
+    if (!cfg || !cfg->achievement_notifications || !plugin_installed(steam)) return;
+    if (ask(lang, tx(lang, T_POPUP_QUESTION), tx(lang, T_POPUP_OFF), tx(lang, T_POPUP_KEEP)))
+        pvz2_config_update_achievement_notifications(0);
+}
+
 }  // namespace
 
 extern "C" void pvz2_millennium_startup(void) {
@@ -677,6 +721,59 @@ extern "C" void pvz2_millennium_startup(void) {
         return;
     }
     run_setup(lang, steam);
+    ask_popup(lang, steam);
+}
+
+extern "C" int pvz2_millennium_should_ask(void) {
+    const fs::path steam = steam_dir();
+    if (steam.empty() || ini_flag("millennium_plugin") || ini_flag("asked_millennium")) return 0;
+    if (plugin_installed(steam)) {
+        ini_set_flag("asked_millennium");
+        return 0;
+    }
+    return 1;
+}
+
+static int wizard_lang_of(const char *locale) {
+    const int l = lang_from_locale(locale);
+    return l >= 0 ? l : startup_lang();
+}
+
+extern "C" const char *pvz2_millennium_question(const char *locale) {
+    const int lang = wizard_lang_of(locale);
+    const fs::path steam = steam_dir();
+    return tx(lang, !steam.empty() && millennium_installed(steam) ? T_PROMPT_HAS : T_PROMPT_NEW);
+}
+
+extern "C" const char *pvz2_millennium_button(int yes, const char *locale) {
+    return tx(wizard_lang_of(locale), yes ? T_YES : T_NO);
+}
+
+extern "C" void pvz2_millennium_answer(int yes, char *said, int said_cap, const char *locale) {
+    if (said && said_cap > 0) said[0] = '\0';
+    if (!yes) {
+        ini_set_flag("asked_millennium");
+        return;
+    }
+    const int lang = wizard_lang_of(locale);
+    const fs::path steam = steam_dir();
+    std::string text = tx(lang, T_NO_STEAM);
+    if (!steam.empty()) run_setup(lang, steam, &text);
+    if (said && said_cap > 0) std::snprintf(said, (std::size_t)said_cap, "%s", text.c_str());
+}
+
+extern "C" int pvz2_millennium_should_ask_popup(void) {
+    const pvz2_config_t *cfg = pvz2_config();
+    const fs::path steam = steam_dir();
+    return cfg && cfg->achievement_notifications && !steam.empty() && plugin_installed(steam) ? 1 : 0;
+}
+
+extern "C" const char *pvz2_millennium_popup_question(const char *locale) {
+    return tx(wizard_lang_of(locale), T_POPUP_QUESTION);
+}
+
+extern "C" const char *pvz2_millennium_popup_button(int turn_off, const char *locale) {
+    return tx(wizard_lang_of(locale), turn_off ? T_POPUP_OFF : T_POPUP_KEEP);
 }
 
 extern "C" const char *pvz2_millennium_settings_label(const char *locale) {
@@ -697,6 +794,7 @@ extern "C" void pvz2_millennium_setup_interactive(char *status, int status_cap, 
         result = "";
     } else {
         result = run_setup(lang, steam);
+        ask_popup(lang, steam);
     }
     if (status && status_cap > 0) std::snprintf(status, (std::size_t)status_cap, "%s", result);
     (void)kPluginPage;

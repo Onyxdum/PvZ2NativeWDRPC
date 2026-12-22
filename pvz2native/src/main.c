@@ -2050,19 +2050,24 @@ int main(int argc, char **argv) {
     load_runtime_shortcuts(cfg);
     pvz2_log("[path] so=%s", cfg->so_path);
     pvz2_log("[path] obb=%s", cfg->obb_path);
-    if (!pvz2_ensure_required_files(cfg)) {
+    /* 2 = no game yet: the setup wizard runs on the settings panel once the window is up (below). */
+    const int game_files = pvz2_ensure_required_files(cfg);
+    if (!game_files) {
         pvz2_host_pre_sdl_quit();
         SDL_Quit();
         return 1;
     }
+    const int needs_setup = game_files == 2;
     /* The first-boot wizard of a fresh install puts the game into versions/<ver>/: read the settings
      * again for it. */
     if (strcmp(loaded_version, pvz2_version_active()) != 0) {
         load_config_and_overrides(argc, argv);
         SDL_snprintf(loaded_version, sizeof(loaded_version), "%s", pvz2_version_active());
     }
-    pvz2_check_steam_shortcut_prompt();
-    pvz2_millennium_startup(); /* Steam achievements via Millennium: asks once, also right after the wizard */
+    if (!needs_setup) {
+        pvz2_check_steam_shortcut_prompt();
+        pvz2_millennium_startup(); /* Steam achievements via Millennium: asks once, also right after the wizard */
+    }
     friends_register_url_protocol();
     pvz2_check_updates_async();
 
@@ -2177,6 +2182,29 @@ int main(int argc, char **argv) {
     /* Freeze touch-space against the final startup drawable (windowed or
      * fullscreen), then let later resizes use update_window_size(). */
     sync_initial_surface_size();
+
+    /* No game yet: the setup wizard installs one into versions/<ver>/, over the loading screen. */
+    if (needs_setup) {
+        g_picker_have_splash = have_splash;
+        char installed[16] = "";
+        if (config_screen_run_setup(window, paint_picker_background, installed, (int)sizeof(installed)) != 1) {
+            config_screen_shutdown();
+            SDL_GL_DeleteContext(gl_context);
+            SDL_DestroyWindow(window);
+            pvz2_host_pre_sdl_quit();
+            SDL_Quit();
+            return 0;
+        }
+        pvz2_version_activate(installed, 1);
+        load_config_and_overrides(argc, argv);
+        SDL_snprintf(loaded_version, sizeof(loaded_version), "%s", pvz2_version_active());
+        pvz2_log("[path] so=%s", cfg->so_path);
+        pvz2_log("[path] obb=%s", cfg->obb_path);
+        paint_startup_frame(window, have_splash);
+        pvz2_check_steam_shortcut_prompt();
+        pvz2_millennium_startup();
+        paint_startup_frame(window, have_splash);
+    }
 
     /* Two game versions and nothing remembered (or Shift held, or Settings -> Game version): the
      * player picks one here, over the loading screen. */

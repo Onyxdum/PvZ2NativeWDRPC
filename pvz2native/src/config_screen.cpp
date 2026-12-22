@@ -1500,6 +1500,14 @@ bool g_open = false;
 bool g_version_picker = false;
 int g_version_pick_result = -2; /* -2 = pending, -1 = quit, else index into pvz2_version_at */
 bool g_version_remember = true;
+/* Setup wizard on the panel (first boot, or "Add another version" in the picker). */
+bool g_setup_open = false;
+bool g_setup_from_picker = false;
+int g_setup_pressed = -1; /* button held down with the mouse */
+int g_setup_focus = 0;    /* button the controller / keyboard is on */
+/* Controller navigation state (see pad_button). */
+int g_pad_focus = 0;
+bool g_pad_active = false;
 bool g_open_requested = false;
 bool g_open_cloud_requested = false;
 bool g_opened_directly_to_cloud = false;
@@ -1953,12 +1961,11 @@ static void version_pick_clicked(int i) {
 	}
 	if (i == n && version_can_add()) {
 		play_sound(g_snd_next);
-		char ver[16] = "";
-		if (pvz2_wizard_add_version(ver, (int)sizeof(ver))) {
-			char msg[96];
-			SDL_snprintf(msg, sizeof(msg), "Plants vs. Zombies 2  %s  OK", ver);
-			toast_push(msg);
-		}
+		pvz2_setup_begin(1);
+		g_setup_open = true;
+		g_setup_from_picker = true;
+		g_setup_pressed = -1;
+		g_setup_focus = 0;
 		return;
 	}
 	for (int k = 0; k < n; ++k)
@@ -3707,6 +3714,278 @@ static void draw_panel_content(Screen screen, float dx,
  * ========================================================================= */
 void draw_pad_focus(void);
 
+/* =========================================================================
+ * Setup wizard (first_boot_wizard.h): the steps of installing a game version, drawn on the settings panel.
+ * The wizard says what to show (pvz2_setup_get_view); this draws it and passes clicks back.
+ * ======================================================================= */
+
+/* Paragraphs ('\n') word-wrapped to max_w at font size `mul`. */
+static std::vector<std::string> wrap_paragraphs(const char *text, float max_w, float mul, float win_w, float win_h) {
+	std::vector<std::string> out;
+	std::string para;
+	auto flush = [&](const std::string &p) {
+		std::string line, word;
+		auto width = [&](const std::string &s) { return measure_string(g_font, s.c_str(), false, win_w, win_h, mul); };
+		auto push_word = [&]() {
+			if (word.empty()) return;
+			const std::string trial = line.empty() ? word : line + " " + word;
+			if (!line.empty() && width(trial) > max_w) {
+				out.push_back(line);
+				line = word;
+			} else {
+				line = trial;
+			}
+			word.clear();
+		};
+		for (char c : p) {
+			if (c == ' ') push_word();
+			else word.push_back(c);
+		}
+		push_word();
+		out.push_back(line);
+	};
+	for (const char *p = text; ; ++p) {
+		if (*p == '\n' || *p == '\0') {
+			flush(para);
+			para.clear();
+			if (*p == '\0') break;
+		} else {
+			para.push_back(*p);
+		}
+	}
+	return out;
+}
+
+/* Buttons of the wizard: a row at the bottom of the panel, as wide as their labels need. */
+static int setup_button_rects(const pvz2_setup_view &v, float win_w, float win_h, float *bx, float *by, float *bw,
+							  float *bh) {
+	const float s = ui_scale(win_w, win_h);
+	float px, py, pw, ph;
+	get_panel_rect(win_w, win_h, px, py, pw, ph);
+	const int n = v.busy ? 0 : v.button_count;
+	const float h = sc((float)(g_tex_save_up.id ? g_tex_save_up.h : 77), s);
+	const float gap = sc(22.0f, s);
+	float total = 0;
+	for (int i = 0; i < n; ++i) {
+		const float label = measure_string(g_font, v.buttons[i], false, win_w, win_h);
+		bw[i] = std::max(sc(195.0f, s), label + sc(56.0f, s));
+		total += bw[i] + (i ? gap : 0);
+	}
+	const float avail = pw * 0.86f;
+	if (total > avail && total > 0) {
+		const float k = avail / total;
+		for (int i = 0; i < n; ++i) bw[i] *= k;
+		total = avail;
+	}
+	float x = px + (pw - total) * 0.5f;
+	for (int i = 0; i < n; ++i) {
+		bx[i] = x;
+		by[i] = py + ph - sc(150.0f, s);
+		bh[i] = h;
+		x += bw[i] + gap;
+	}
+	return n;
+}
+
+static void draw_btn_3slice_at(Tex &tex, float bx, float by, float bw, float bh, const char *lbl, float win_w,
+							   float win_h) {
+	if (!tex.id) return;
+	const float s = ui_scale(win_w, win_h);
+	glEnable(GL_TEXTURE_2D);
+	glBindTexture(GL_TEXTURE_2D, tex.id);
+	glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+	const float cap_src = 24.0f;
+	const float u1 = cap_src / (float)(tex.w > 0 ? tex.w : 195);
+	float cap_px = sc(cap_src, s);
+	if (cap_px * 2.0f > bw) cap_px = bw * 0.5f;
+	const float xs[4] = {bx, bx + cap_px, bx + bw - cap_px, bx + bw};
+	const float us[4] = {0.0f, u1, 1.0f - u1, 1.0f};
+	glBegin(GL_QUADS);
+	for (int ix = 0; ix < 3; ++ix) {
+		glTexCoord2f(us[ix], 0.0f); glVertex2f(xs[ix], by);
+		glTexCoord2f(us[ix + 1], 0.0f); glVertex2f(xs[ix + 1], by);
+		glTexCoord2f(us[ix + 1], 1.0f); glVertex2f(xs[ix + 1], by + bh);
+		glTexCoord2f(us[ix], 1.0f); glVertex2f(xs[ix], by + bh);
+	}
+	glEnd();
+	if (g_font.ok) {
+		const float raw_tw = measure_string(g_font, lbl, false, win_w, win_h);
+		const float max_tw = bw - sc(32.0f, s);
+		const float m = (raw_tw > max_tw && raw_tw > 1.0f) ? (max_tw / raw_tw) : 1.0f;
+		const float cap_h = g_font.scale_item * (float)g_font.ascent_unscaled * s * m;
+		draw_string(g_font, lbl, false, bx + (bw - raw_tw * m) * 0.5f, by + bh * 0.5f + cap_h * 0.35f,
+					1.0f, 1.0f, 1.0f, win_w, win_h, true, sc(1, s), sc(1, s), 0, 0.50f, 1.0f, 0, 0, 0, 0, m);
+	}
+}
+
+static void fill_rect(float x, float y, float w, float h, float r, float g, float b, float a) {
+	glDisable(GL_TEXTURE_2D);
+	glColor4f(r, g, b, a);
+	glBegin(GL_QUADS);
+	glVertex2f(x, y); glVertex2f(x + w, y); glVertex2f(x + w, y + h); glVertex2f(x, y + h);
+	glEnd();
+	glEnable(GL_TEXTURE_2D);
+}
+
+static void draw_setup(float win_w, float win_h) {
+	pvz2_setup_view v;
+	pvz2_setup_get_view(&v);
+	const float s = ui_scale(win_w, win_h);
+	float px, py, pw, ph;
+	get_panel_rect(win_w, win_h, px, py, pw, ph);
+	draw_tex(g_tex_panel, px, py, pw, ph);
+	if (!g_font.ok) return;
+
+	/* Title, as the settings screens have it. */
+	const float tw = measure_string(g_font, v.title, true, win_w, win_h);
+	draw_string(g_font, v.title, true, px + (pw - tw) * 0.5f, py + sc(kHeaderBaselineY, s),
+				0xfd / 255.f, 0xdc / 255.f, 0x67 / 255.f, win_w, win_h, true, sc(5, s), sc(5, s), sc(2, s));
+
+	/* Steps: "1 Game   2 Data   3 Ready", the current one in yellow. */
+	{
+		const float m = 0.82f;
+		const int count = v.step_count > 0 && v.step_count <= 4 ? v.step_count : 3;
+		std::string parts[4];
+		float widths[4], total = 0;
+		const float gap = sc(46.0f, s);
+		for (int i = 0; i < count; ++i) {
+			parts[i] = std::to_string(i + 1) + "  " + v.steps[i];
+			widths[i] = measure_string(g_font, parts[i].c_str(), false, win_w, win_h, m);
+			total += widths[i] + (i ? gap : 0);
+		}
+		float x = px + (pw - total) * 0.5f;
+		const float y = py + sc(178.0f, s);
+		for (int i = 0; i < count; ++i) {
+			const bool cur = i == v.step, past = i < v.step;
+			const float r = cur ? 0xfd / 255.f : past ? 0.80f : 0.62f;
+			const float g = cur ? 0xdc / 255.f : past ? 0.92f : 0.62f;
+			const float b = cur ? 0x67 / 255.f : past ? 0.80f : 0.62f;
+			draw_string(g_font, parts[i].c_str(), false, x, y, r, g, b, win_w, win_h, true, sc(2, s), sc(2, s), 0,
+						0.55f, 1.0f, 0, 0, 0, 0, m);
+			x += widths[i] + gap;
+		}
+	}
+
+	float bx[3], by[3], bw[3], bh[3];
+	const int nb = setup_button_rects(v, win_w, win_h, bx, by, bw, bh);
+	const float bottom = py + ph - sc(150.0f, s);
+	const float status_y = bottom - sc(26.0f, s);
+	const float bar_y = status_y - sc(66.0f, s);
+
+	/* Body: as large as fits between the steps and the status line. */
+	{
+		const float top = py + sc(222.0f, s), limit = (v.progress >= 0.0f ? bar_y : status_y - sc(52.0f, s));
+		float m = 0.80f;
+		std::vector<std::string> lines;
+		float line_h = 0;
+		for (;;) {
+			lines = wrap_paragraphs(v.body, pw * 0.82f, m, win_w, win_h);
+			line_h = sc(46.0f, s) * m;
+			if (top + line_h * (float)lines.size() <= limit || m <= 0.56f) break;
+			m -= 0.04f;
+		}
+		float y = top + line_h * 0.8f;
+		for (const std::string &l : lines) {
+			draw_string(g_font, l.c_str(), false, px + pw * 0.09f, y, 1.0f, 1.0f, 1.0f, win_w, win_h, true,
+						sc(2, s), sc(2, s), 0, 0.55f, 1.0f, 0, 0, 0, 0, m);
+			y += line_h;
+		}
+	}
+
+	if (v.progress >= 0.0f) {
+		const float x = px + pw * 0.12f, w = pw * 0.76f, h = sc(22.0f, s);
+		fill_rect(x - sc(3, s), bar_y - sc(3, s), w + sc(6, s), h + sc(6, s), 0.08f, 0.05f, 0.02f, 0.85f);
+		fill_rect(x, bar_y, w, h, 0.25f, 0.18f, 0.10f, 1.0f);
+		fill_rect(x, bar_y, w * std::min(1.0f, std::max(0.0f, v.progress)), h, 0.42f, 0.78f, 0.26f, 1.0f);
+	}
+
+	if (v.status[0]) {
+		static const float kColors[5][3] = {{1, 1, 1}, {1, 1, 1}, {0.56f, 0.93f, 0.45f}, {0xfd / 255.f, 0xdc / 255.f, 0x67 / 255.f},
+											{1.0f, 0.50f, 0.42f}};
+		const int k = v.status_kind >= 0 && v.status_kind < 5 ? v.status_kind : 1;
+		std::vector<std::string> lines = wrap_paragraphs(v.status, pw * 0.82f, 0.74f, win_w, win_h);
+		const float line_h = sc(38.0f, s);
+		float y = status_y - line_h * (float)(lines.size() - 1);
+		for (const std::string &l : lines) {
+			const float w = measure_string(g_font, l.c_str(), false, win_w, win_h, 0.74f);
+			draw_string(g_font, l.c_str(), false, px + (pw - w) * 0.5f, y, kColors[k][0], kColors[k][1], kColors[k][2],
+						win_w, win_h, true, sc(2, s), sc(2, s), 0, 0.70f, 1.0f, 0, 0, 0, 0, 0.74f);
+			y += line_h;
+		}
+	}
+
+	for (int i = 0; i < nb; ++i) {
+		Tex &up = i == 0 ? g_tex_save_up : g_tex_cancel_up;
+		Tex &down = i == 0 ? g_tex_save_down : g_tex_cancel_down;
+		draw_btn_3slice_at(g_setup_pressed == i ? down : up, bx[i], by[i], bw[i], bh[i], v.buttons[i], win_w, win_h);
+		if (g_pad_active && g_setup_focus == i)
+			pvz2_gamepad_draw_focus_box(bx[i], by[i], bw[i], bh[i], win_h);
+	}
+}
+
+static void setup_press(int i) {
+	if (pvz2_setup_is_busy()) return;
+	pvz2_setup_view v;
+	pvz2_setup_get_view(&v);
+	if (i < 0 || i >= v.button_count) return;
+	play_sound(i == v.button_count - 1 && v.button_count > 1 ? g_snd_back : g_snd_confirm);
+	g_setup_pressed = -1;
+	g_setup_focus = 0;
+	pvz2_setup_press(i);
+}
+
+/* Mouse, keyboard and controller while the wizard is up. */
+static void handle_setup_event(const SDL_Event *e, float win_w, float win_h) {
+	pvz2_setup_view v;
+	pvz2_setup_get_view(&v);
+	float bx[3], by[3], bw[3], bh[3];
+	const int nb = setup_button_rects(v, win_w, win_h, bx, by, bw, bh);
+	if (e->type == SDL_MOUSEMOTION) {
+		g_mouse_x = (float)e->motion.x;
+		g_mouse_y = (float)e->motion.y;
+	} else if (e->type == SDL_MOUSEBUTTONDOWN && e->button.button == SDL_BUTTON_LEFT) {
+		g_pad_active = false;
+		g_setup_pressed = -1;
+		for (int i = 0; i < nb; ++i)
+			if (hit(bx[i], by[i], bw[i], bh[i], (float)e->button.x, (float)e->button.y)) g_setup_pressed = i;
+	} else if (e->type == SDL_MOUSEBUTTONUP && e->button.button == SDL_BUTTON_LEFT) {
+		const int pressed = g_setup_pressed;
+		g_setup_pressed = -1;
+		if (pressed >= 0 && pressed < nb && hit(bx[pressed], by[pressed], bw[pressed], bh[pressed], (float)e->button.x,
+												  (float)e->button.y))
+			setup_press(pressed);
+	} else if (e->type == SDL_KEYDOWN) {
+		const SDL_Keycode k = e->key.keysym.sym;
+		if (k == SDLK_RETURN || k == SDLK_KP_ENTER) setup_press(g_pad_active ? g_setup_focus : 0);
+		else if (k == SDLK_ESCAPE && nb > 1) setup_press(nb - 1);
+		else if ((k == SDLK_LEFT || k == SDLK_a) && nb > 0) { g_pad_active = true; g_setup_focus = (g_setup_focus + nb - 1) % nb; }
+		else if ((k == SDLK_RIGHT || k == SDLK_d || k == SDLK_TAB) && nb > 0) { g_pad_active = true; g_setup_focus = (g_setup_focus + 1) % nb; }
+	} else if (e->type == SDL_CONTROLLERBUTTONDOWN) {
+		const int b = e->cbutton.button;
+		g_pad_active = true;
+		if (b == SDL_CONTROLLER_BUTTON_A) setup_press(g_setup_focus < nb ? g_setup_focus : 0);
+		else if (b == SDL_CONTROLLER_BUTTON_B && nb > 1) setup_press(nb - 1);
+		else if (b == SDL_CONTROLLER_BUTTON_DPAD_LEFT && nb > 0) g_setup_focus = (g_setup_focus + nb - 1) % nb;
+		else if (b == SDL_CONTROLLER_BUTTON_DPAD_RIGHT && nb > 0) g_setup_focus = (g_setup_focus + 1) % nb;
+	}
+	if (g_setup_focus >= nb) g_setup_focus = 0;
+}
+
+/* The picker's "Add another version": the wizard over the picker until it ends. */
+static void poll_setup_from_picker(void) {
+	if (!g_setup_open || !g_setup_from_picker) return;
+	char ver[16] = "";
+	const int r = pvz2_setup_result(ver, (int)sizeof(ver));
+	if (r == 0) return;
+	g_setup_open = false;
+	g_setup_from_picker = false;
+	if (r == 1) {
+		char msg[96];
+		SDL_snprintf(msg, sizeof(msg), "Plants vs. Zombies 2  %s  OK", ver);
+		toast_push(msg);
+	}
+}
+
 static void draw(SDL_Window *window) {
 	/* Handle deferred open request (from hooks that lack the window pointer) */
 	if ((g_open_requested || g_open_cloud_requested) && !g_open) {
@@ -3722,10 +4001,11 @@ static void draw(SDL_Window *window) {
 			pvz2_cloud_sync_local_discord(false, nullptr, 0, g_edit.locale);
 		}
 	}
-	if (!g_open && !g_quit_confirm && !g_replay_prompt_open && g_toasts.empty()) return;
+	poll_setup_from_picker();
+	if (!g_open && !g_setup_open && !g_quit_confirm && !g_replay_prompt_open && g_toasts.empty()) return;
 
 	/* Quit-confirm, replay prompt or a notification alone still needs resources + window pointer. */
-	if ((g_quit_confirm || g_replay_prompt_open || !g_toasts.empty()) && !g_loaded) {
+	if ((g_setup_open || g_quit_confirm || g_replay_prompt_open || !g_toasts.empty()) && !g_loaded) {
 		g_window = window;
 		int ww, hh;
 		SDL_GL_GetDrawableSize(window, &ww, &hh);
@@ -3766,7 +4046,7 @@ static void draw(SDL_Window *window) {
 	glPushMatrix(); glLoadIdentity();
 
 	/* --- dim overlay (once, whether settings and/or quit confirm; not for a notification alone) --- */
-	if (g_open || g_quit_confirm || g_replay_prompt_open) {
+	if (g_open || g_setup_open || g_quit_confirm || g_replay_prompt_open) {
 	glDisable(GL_TEXTURE_2D);
 	glColor4f(0, 0, 0, 0.5f);
 	glBegin(GL_QUADS);
@@ -3776,7 +4056,9 @@ static void draw(SDL_Window *window) {
 	glEnable(GL_TEXTURE_2D);
 	}
 
-	if (g_open) {
+	if (g_setup_open) {
+		draw_setup(win_w, win_h);
+	} else if (g_open) {
 		/* --- panel background --- */
 		float px, py, pw, ph;
 		get_panel_rect(win_w, win_h, px, py, pw, ph);
@@ -4000,9 +4282,7 @@ static void begin_transition(Screen to, bool forward) {
 /* =========================================================================
  * Input handling
  * ========================================================================= */
-/* Controller navigation state (see pad_button below). */
-int g_pad_focus = 0;
-bool g_pad_active = false;
+/* Controller navigation state (see pad_button below; declared with the setup wizard's, above). */
 Screen g_pad_screen = Screen::Main;
 
 static void handle_event(const SDL_Event *e) {
@@ -4012,6 +4292,11 @@ static void handle_event(const SDL_Event *e) {
 	SDL_GL_GetDrawableSize(g_window, &win_wi, &win_hi);
 	float win_w = (float)win_wi, win_h = (float)win_hi;
 
+	/* The setup wizard eats all input while it is up. */
+	if (g_setup_open) {
+		handle_setup_event(e, win_w, win_h);
+		return;
+	}
 	/* Quit confirm is modal: it eats all input while visible. */
 	if (g_quit_confirm) {
 		handle_quit_confirm_event(e, win_w, win_h);
@@ -4596,6 +4881,8 @@ static void handle_event(const SDL_Event *e) {
 					} else if (act == 16) {
 						play_sound(g_snd_confirm);
 						pvz2_millennium_setup_interactive(g_cloud_status, sizeof(g_cloud_status), g_edit.locale);
+						/* It may have turned the port's own unlock popup off. */
+						g_edit.achievement_notifications = pvz2_config()->achievement_notifications;
 						toast_take_cloud_status();
 					} else if (act == 8) {
 						play_sound(g_snd_confirm);
@@ -4882,6 +5169,15 @@ void draw_pad_focus(void) {
 }
 
 int pad_button(int button) {
+	if (g_setup_open) {
+		SDL_Event e{};
+		e.type = SDL_CONTROLLERBUTTONDOWN;
+		e.cbutton.button = (Uint8)button;
+		int ww = 0, hh = 0;
+		SDL_GL_GetDrawableSize(g_window, &ww, &hh);
+		handle_setup_event(&e, (float)ww, (float)hh);
+		return 1;
+	}
 	if (!g_open && !g_quit_confirm) return 0;
 	if (g_quit_confirm) {
 		/* The quit dialog: A quits, B cancels. */
@@ -5095,6 +5391,53 @@ int config_screen_pad_button(int sdl_controller_button) {
 	return pad_button(sdl_controller_button);
 }
 
+int config_screen_run_setup(SDL_Window *window, void (*paint_background)(void), char *ver_out, int ver_cap) {
+	if (!window) return -1;
+	g_window = window;
+	{
+		int ww, hh;
+		SDL_GL_GetDrawableSize(window, &ww, &hh);
+		refresh_ui_sfx_from_prefs();
+		load_resources((float)ww, (float)hh);
+	}
+	pvz2_setup_begin(0);
+	g_setup_open = true;
+	g_setup_from_picker = false;
+	g_setup_pressed = -1;
+	g_setup_focus = 0;
+	std::vector<SDL_GameController *> pads;
+	for (int j = 0; j < SDL_NumJoysticks(); ++j)
+		if (SDL_IsGameController(j))
+			if (SDL_GameController *gc = SDL_GameControllerOpen(j)) pads.push_back(gc);
+	int result = 0;
+	while (result == 0) {
+		SDL_Event e;
+		while (SDL_PollEvent(&e)) {
+			if (e.type == SDL_QUIT) {
+				if (!pvz2_setup_is_busy()) result = -1;
+			} else if (e.type == SDL_CONTROLLERDEVICEADDED) {
+				if (SDL_GameController *gc = SDL_GameControllerOpen(e.cdevice.which)) pads.push_back(gc);
+			} else {
+				handle_event(&e);
+			}
+		}
+		if (result == 0) result = pvz2_setup_result(ver_out, ver_cap);
+		if (paint_background) {
+			paint_background();
+		} else {
+			glClearColor(0.06f, 0.07f, 0.10f, 1.0f);
+			glClear(GL_COLOR_BUFFER_BIT);
+		}
+		draw(window);
+		SDL_GL_SwapWindow(window);
+		SDL_Delay(8);
+	}
+	for (SDL_GameController *gc : pads) SDL_GameControllerClose(gc);
+	g_setup_open = false;
+	g_pad_active = false;
+	return result;
+}
+
 int config_screen_run_version_picker(SDL_Window *window, int *remember_io, void (*paint_background)(void)) {
 	if (!window) return -1;
 	g_version_remember = remember_io ? (*remember_io != 0) : true;
@@ -5115,6 +5458,14 @@ int config_screen_run_version_picker(SDL_Window *window, int *remember_io, void 
 	while (g_version_pick_result == -2) {
 		SDL_Event e;
 		while (g_version_pick_result == -2 && SDL_PollEvent(&e)) {
+			if (g_setup_open && e.type != SDL_QUIT) {
+				if (e.type == SDL_CONTROLLERDEVICEADDED) {
+					if (SDL_GameController *gc = SDL_GameControllerOpen(e.cdevice.which)) pads.push_back(gc);
+				} else {
+					handle_event(&e);
+				}
+				continue;
+			}
 			switch (e.type) {
 				case SDL_QUIT:
 					g_version_pick_result = -1;

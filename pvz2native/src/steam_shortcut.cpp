@@ -798,20 +798,20 @@ extern "C" int pvz2_add_to_steam(char *msg_out, int msg_cap, const char *locale)
     return (added_count > 0 || already_count > 0) ? 1 : 0;
 }
 
-extern "C" void pvz2_check_steam_shortcut_prompt(void) {
+extern "C" int pvz2_steam_shortcut_should_ask(void) {
 #ifdef _WIN32
     // If the game was launched FROM Steam, Steam environment variables are present
     if (GetEnvironmentVariableA("SteamAppId", NULL, 0) > 0 ||
         GetEnvironmentVariableA("SteamGameId", NULL, 0) > 0) {
-        return;
+        return 0;
     }
 
     // Check if Steam is installed
     std::string steam_dir = get_steam_install_dir();
-    if (steam_dir.empty()) return;
+    if (steam_dir.empty()) return 0;
 
     // Check if the user was already asked in config.ini
-    if (is_steam_asked_in_config()) return;
+    if (is_steam_asked_in_config()) return 0;
 
     // Check if already in Steam's shortcuts.vdf
     std::string current_exe = get_current_exe_full_path();
@@ -835,8 +835,62 @@ extern "C" void pvz2_check_steam_shortcut_prompt(void) {
 
     if (already_present) {
         set_steam_asked_in_config();
-        return;
+        return 0;
     }
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+#ifdef _WIN32
+static std::string steam_utf8(const wchar_t *w) {
+    if (!w || !w[0]) return {};
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
+    std::string s((std::size_t)(n > 0 ? n - 1 : 0), '\0');
+    if (n > 1) WideCharToMultiByte(CP_UTF8, 0, w, -1, &s[0], n, NULL, NULL);
+    return s;
+}
+
+static const char *steam_locale(const char *locale) {
+    if (locale && locale[0]) return locale;
+    const pvz2_config_t *cfg = pvz2_config();
+    return (cfg && cfg->user_locale[0]) ? cfg->user_locale : "es_ES";
+}
+#endif
+
+extern "C" const char *pvz2_steam_shortcut_question(const char *locale) {
+#ifdef _WIN32
+    static std::string text;
+    text = steam_utf8(get_strings_for_locale(steam_locale(locale)).prompt);
+    return text.c_str();
+#else
+    (void)locale;
+    return "";
+#endif
+}
+
+extern "C" void pvz2_steam_shortcut_answer(int yes, char *msg_out, int msg_cap, const char *locale) {
+    if (msg_out && msg_cap > 0) msg_out[0] = '\0';
+#ifdef _WIN32
+    locale = steam_locale(locale);
+    set_steam_asked_in_config();
+    if (!yes) return;
+    char status[256] = {0};
+    const int ok = pvz2_add_to_steam(status, sizeof(status), locale);
+    const SteamStrings &str = get_strings_for_locale(locale);
+    const std::string text = ok ? steam_utf8(is_steam_process_running() ? str.notice_running : str.notice_success)
+                                : std::string(status);
+    if (msg_out && msg_cap > 0) std::snprintf(msg_out, (std::size_t)msg_cap, "%s", text.c_str());
+#else
+    (void)yes;
+    (void)locale;
+#endif
+}
+
+extern "C" void pvz2_check_steam_shortcut_prompt(void) {
+#ifdef _WIN32
+    if (!pvz2_steam_shortcut_should_ask()) return;
 
     const pvz2_config_t *cfg = pvz2_config();
     const char *locale = (cfg && cfg->user_locale[0]) ? cfg->user_locale : "es_ES";
