@@ -11,6 +11,7 @@
 
 #include <pvz2native/achievements.h>
 #include <pvz2native/achievement_catalog.h>
+#include <pvz2native/achievements_export.h>
 #include <pvz2native/config.h>
 #include <pvz2native/config_screen.h>
 #include <pvz2native/host_assets.h>
@@ -86,6 +87,16 @@ static const char *service_to_catalog(const char *service_id) {
         if (std::strcmp(kAchievementServiceMap[i].service_id, service_id) == 0)
             return kAchievementServiceMap[i].catalog_id;
     return nullptr;
+}
+
+/* Unlocked catalog ids (for achievements_export). Caller holds g_store_mtx. */
+static std::vector<std::string> unlocked_catalog_ids_locked() {
+    std::vector<std::string> out;
+    for (const std::string &sid : g_completed) {
+        const char *cat = service_to_catalog(sid.c_str());
+        if (cat) out.push_back(cat);
+    }
+    return out;
 }
 
 /* =========================================================================
@@ -1131,6 +1142,8 @@ int achievements_notify_service_unlocked(const char *service_id) {
         if (g_completed.count(service_id) != 0) return 0;
         g_completed.insert(service_id);
         store_save_locked();
+        if (const char *cat = service_to_catalog(service_id)) pvz2native::achievements_export::record_unlock(cat);
+        pvz2native::achievements_export::request(unlocked_catalog_ids_locked());
     }
     /* Map to catalog id and show popup */
     const char *cat_id = service_to_catalog(service_id);
@@ -1174,6 +1187,14 @@ void achievements_screen_handle_event(const SDL_Event *e) {
 }
 
 void achievements_draw(SDL_Window *window) {
+    static bool exported = false;
+    if (!exported) {
+        /* Once per run: refresh the file other tools read (Steam via Millennium). */
+        exported = true;
+        std::lock_guard<std::mutex> lk(g_store_mtx);
+        store_load_locked();
+        pvz2native::achievements_export::request(unlocked_catalog_ids_locked());
+    }
     /* Draw if screen is open OR popup is active */
     if (!g_screen_open && !g_popup.active) return;
     draw_all(window);
@@ -1206,6 +1227,7 @@ void achievements_reset_completed(void) {
     g_completed.clear();
     g_store_loaded = true;
     store_save_locked();
+    pvz2native::achievements_export::request({});
 }
 
 } /* extern "C" */
