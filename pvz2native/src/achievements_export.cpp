@@ -110,6 +110,9 @@ fs::path exe_path() {
     const DWORD n = GetModuleFileNameW(nullptr, buf, 32768);
     return (n > 0 && n < 32768) ? fs::path(std::wstring(buf, n)) : fs::path();
 #else
+    /* In an AppImage the running file sits in a mount point that changes on every start: the .AppImage is what the
+     * player added to Steam. */
+    if (const char *image = std::getenv("APPIMAGE"); image && image[0]) return fs::path(image);
     std::error_code ec;
     fs::path p = fs::read_symlink("/proc/self/exe", ec);
     return ec ? fs::path() : p;

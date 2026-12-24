@@ -591,6 +591,42 @@ bool install_plugin(const fs::path &steam) {
     return true;
 }
 
+/* `text` = Millennium's config.json. Puts `name` in plugins.enabledPlugins; a Millennium that never had a plugin has no
+ * such list, or no "plugins" section at all. False = the file does not look as expected, nothing to write. */
+bool json_enable_plugin(std::string &text, const std::string &name) {
+    const std::string item = "\"" + name + "\"";
+    const char *ws = " \t\r\n";
+    const std::size_t npos = std::string::npos;
+    const std::size_t key = text.find("\"enabledPlugins\"");
+    if (key != npos) {
+        const std::size_t open = text.find('[', key);
+        const std::size_t close = open == npos ? npos : text.find(']', open);
+        if (close == npos) return false;
+        const std::string list = text.substr(open + 1, close - open - 1);
+        if (list.find(item) != npos) return true;
+        const std::size_t last = list.find_last_not_of(ws);
+        text.insert(last == npos ? open + 1 : open + 1 + last + 1, (last == npos ? "" : ", ") + item);
+        return true;
+    }
+    std::size_t brace = text.find_first_not_of(ws);
+    if (brace == npos || text[brace] != '{') return false;
+    std::string add = "\"enabledPlugins\": [" + item + "]";
+    const std::size_t section = text.find("\"plugins\"");
+    if (section != npos) {
+        std::size_t at = text.find_first_not_of(ws, section + 9);
+        if (at == npos || text[at] != ':') return false;
+        at = text.find_first_not_of(ws, at + 1);
+        if (at == npos || text[at] != '{') return false;
+        brace = at;
+    } else {
+        add = "\"plugins\": {" + add + "}";
+    }
+    const std::size_t next = text.find_first_not_of(ws, brace + 1);
+    if (next == npos) return false;
+    text.insert(brace + 1, "\n  " + add + (text[next] == '}' ? "" : ","));
+    return true;
+}
+
 /* Adds the plugin to Millennium's enabled list. Only while Steam is closed: Millennium keeps its own
  * copy of the settings and would write it back. False = the player has to switch it on in Millennium. */
 bool enable_plugin(const fs::path &steam) {
@@ -600,17 +636,9 @@ bool enable_plugin(const fs::path &steam) {
     std::ifstream in(cfg, std::ios::binary);
     std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     in.close();
-    const std::size_t key = text.find("\"enabledPlugins\"");
-    if (key == std::string::npos) return false;
-    const std::size_t open = text.find('[', key);
-    const std::size_t close = open == std::string::npos ? std::string::npos : text.find(']', open);
-    if (close == std::string::npos) return false;
-    const std::string list = text.substr(open + 1, close - open - 1);
-    if (list.find(std::string("\"") + kPluginName + "\"") != std::string::npos) return true;
-    const bool empty = trim(list).empty();
-    std::size_t at = close;
-    while (at > open + 1 && (text[at - 1] == ' ' || text[at - 1] == '\n' || text[at - 1] == '\r' || text[at - 1] == '\t')) --at;
-    text.insert(at, std::string(empty ? "" : ", ") + "\"" + kPluginName + "\"");
+    const std::string before = text;
+    if (!json_enable_plugin(text, kPluginName)) return false;
+    if (text == before) return true;
     const fs::path tmp = fs::path(cfg).concat(".pvz2tmp");
     {
         std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
@@ -686,10 +714,11 @@ const char *run_setup(int lang, const fs::path &steam, std::string *said = nullp
     return tx(lang, T_ST_DONE);
 }
 
-/* After installing the plugin: Steam's notice and the port's own would both appear for each unlock. */
+/* After installing the plugin: Steam's notice and the port's own would both appear for each unlock. Not asked while
+ * Millennium itself is missing: until then the port's notice is the only one. */
 void ask_popup(int lang, const fs::path &steam) {
     const pvz2_config_t *cfg = pvz2_config();
-    if (!cfg || !cfg->achievement_notifications || !plugin_installed(steam)) return;
+    if (!cfg || !cfg->achievement_notifications || !millennium_installed(steam) || !plugin_installed(steam)) return;
     if (ask(lang, tx(lang, T_POPUP_QUESTION), tx(lang, T_POPUP_OFF), tx(lang, T_POPUP_KEEP)))
         pvz2_config_update_achievement_notifications(0);
 }
@@ -765,7 +794,7 @@ extern "C" void pvz2_millennium_answer(int yes, char *said, int said_cap, const 
 extern "C" int pvz2_millennium_should_ask_popup(void) {
     const pvz2_config_t *cfg = pvz2_config();
     const fs::path steam = steam_dir();
-    return cfg && cfg->achievement_notifications && !steam.empty() && plugin_installed(steam) ? 1 : 0;
+    return cfg && cfg->achievement_notifications && !steam.empty() && millennium_installed(steam) && plugin_installed(steam) ? 1 : 0;
 }
 
 extern "C" const char *pvz2_millennium_popup_question(const char *locale) {

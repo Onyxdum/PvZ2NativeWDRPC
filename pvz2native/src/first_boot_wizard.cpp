@@ -14,6 +14,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -70,6 +71,7 @@ enum Text {
     T_BTN_ANYWAY, T_BTN_OTHER_OBB, T_BTN_PLAY, T_BTN_OK,
     T_DLG_APK, T_DLG_OBB, T_FILTER_APK, T_FILTER_OBB, T_FILTER_ALL,
     T_STEP_STEAM, T_BTN_ADD_STEAM, T_BTN_NO_THANKS, T_INSTALLING_PLUGIN, T_ACH_TITLE,
+    T_ERR_NO_DIALOG,
     T_COUNT
 };
 
@@ -120,6 +122,7 @@ const char *tx(Text t) {
             "Choose the APK, XAPK or ZIP of Plants vs. Zombies 2", "Choose the OBB of Plants vs. Zombies 2",
             "Android packages", "Game data (OBB)", "All files",
             "Steam", "Add to Steam", "No, thanks", "Installing the plugin...", "Achievements in Steam",
+            "No program to choose files was found. Install \"zenity\" (or \"kdialog\") with your system's package manager and try again.",
         },
         { /* es */
             "Preparar Plants vs. Zombies 2", "Añadir otra versión", "Juego", "Datos", "Listo",
@@ -166,6 +169,7 @@ const char *tx(Text t) {
             "Elige el APK, XAPK o ZIP de Plants vs. Zombies 2", "Elige el OBB de Plants vs. Zombies 2",
             "Paquetes de Android", "Datos del juego (OBB)", "Todos los archivos",
             "Steam", "Añadir a Steam", "No, gracias", "Instalando el plugin...", "Logros en Steam",
+            "No se ha encontrado un programa para elegir archivos. Instala \"zenity\" (o \"kdialog\") con el gestor de paquetes de tu sistema y prueba otra vez.",
         },
         { /* fr */
             "Préparer Plants vs. Zombies 2", "Ajouter une autre version", "Jeu", "Données", "Prêt",
@@ -212,6 +216,7 @@ const char *tx(Text t) {
             "Choisis l'APK, le XAPK ou le ZIP de Plants vs. Zombies 2", "Choisis l'OBB de Plants vs. Zombies 2",
             "Paquets Android", "Données du jeu (OBB)", "Tous les fichiers",
             "Steam", "Ajouter à Steam", "Non merci", "Installation du plugin...", "Succès dans Steam",
+            "Aucun programme pour choisir des fichiers n'a été trouvé. Installe \"zenity\" (ou \"kdialog\") avec le gestionnaire de paquets de ton système et réessaie.",
         },
         { /* de */
             "Plants vs. Zombies 2 einrichten", "Weitere Version hinzufügen", "Spiel", "Daten", "Fertig",
@@ -258,6 +263,7 @@ const char *tx(Text t) {
             "APK, XAPK oder ZIP von Plants vs. Zombies 2 wählen", "OBB von Plants vs. Zombies 2 wählen",
             "Android-Pakete", "Spieldaten (OBB)", "Alle Dateien",
             "Steam", "Zu Steam hinzufügen", "Nein, danke", "Plugin wird installiert...", "Erfolge in Steam",
+            "Es wurde kein Programm zur Dateiauswahl gefunden. Installiere \"zenity\" (oder \"kdialog\") über die Paketverwaltung deines Systems und versuche es erneut.",
         },
         { /* pt */
             "Preparar Plants vs. Zombies 2", "Adicionar outra versão", "Jogo", "Dados", "Pronto",
@@ -303,6 +309,7 @@ const char *tx(Text t) {
             "Escolha o APK, XAPK ou ZIP de Plants vs. Zombies 2", "Escolha o OBB de Plants vs. Zombies 2",
             "Pacotes Android", "Dados do jogo (OBB)", "Todos os arquivos",
             "Steam", "Adicionar ao Steam", "Não, obrigado", "Instalando o plugin...", "Conquistas no Steam",
+            "Nenhum programa para escolher arquivos foi encontrado. Instale o \"zenity\" (ou o \"kdialog\") com o gerenciador de pacotes do seu sistema e tente de novo.",
         },
         { /* it */
             "Prepara Plants vs. Zombies 2", "Aggiungi un'altra versione", "Gioco", "Dati", "Pronto",
@@ -348,6 +355,7 @@ const char *tx(Text t) {
             "Scegli l'APK, XAPK o ZIP di Plants vs. Zombies 2", "Scegli l'OBB di Plants vs. Zombies 2",
             "Pacchetti Android", "Dati del gioco (OBB)", "Tutti i file",
             "Steam", "Aggiungi a Steam", "No, grazie", "Installazione del plugin...", "Obiettivi su Steam",
+            "Nessun programma per scegliere i file trovato. Installa \"zenity\" (o \"kdialog\") con il gestore di pacchetti del tuo sistema e riprova.",
         },
     };
     static const int lang = wizard_lang();
@@ -459,17 +467,38 @@ std::string shell_quote(const std::string &s) {
     return out + "'";
 }
 
-std::string open_file_dialog(Text title, Text filter_name, const char *pattern, const char *, const std::string &) {
-    const std::string cmd = "zenity --file-selection --title=" + shell_quote(tx(title)) + " --file-filter=" +
-                            shell_quote(std::string(tx(filter_name)) + " | " + pattern) + " 2>/dev/null";
-    FILE *f = popen(cmd.c_str(), "r");
-    if (!f) return "";
-    char buf[4096] = {0};
+bool g_dialog_missing = false; /* neither zenity nor kdialog is installed */
+
+/* Runs one file picker. Returns its exit code (127 = not installed) and what it printed. */
+int run_picker(const std::string &cmd, std::string *out) {
+    out->clear();
+    FILE *f = popen((cmd + " 2>/dev/null").c_str(), "r");
+    if (!f) return 127;
+    char buf[4096];
+    std::size_t n;
+    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) out->append(buf, n);
+    const int st = pclose(f);
+    while (!out->empty() && (out->back() == '\n' || out->back() == '\r')) out->pop_back();
+    return st >= 0 && WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+}
+
+std::string open_file_dialog(Text title, Text filter_name, const char *pattern, const char *,
+                             const std::string &start_dir) {
+    g_dialog_missing = false;
     std::string out;
-    if (fgets(buf, sizeof(buf), f)) out = buf;
-    pclose(f);
-    while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
-    return out;
+    std::string cmd = "zenity --file-selection --title=" + shell_quote(tx(title)) + " --file-filter=" +
+                      shell_quote(std::string(tx(filter_name)) + " | " + pattern);
+    if (!start_dir.empty()) cmd += " --filename=" + shell_quote(start_dir + "/");
+    int rc = run_picker(cmd, &out);
+    if (rc == 127) { /* KDE desktops often have only kdialog */
+        const char *home = std::getenv("HOME");
+        rc = run_picker("kdialog --title " + shell_quote(tx(title)) + " --getopenfilename " +
+                            shell_quote(!start_dir.empty() ? start_dir : std::string(home ? home : "/")) + " " +
+                            shell_quote(std::string(pattern) + "|" + tx(filter_name)),
+                        &out);
+    }
+    g_dialog_missing = rc == 127;
+    return rc == 0 ? out : std::string();
 }
 #endif
 
@@ -1002,6 +1031,17 @@ void job_read_archive(Wizard &w) {
     job_copy_obb(w);
 }
 
+/* A picker that cannot open looks like a button that does nothing: say what is missing. */
+void report_missing_dialog(Wizard &w) {
+#ifndef _WIN32
+    if (!g_dialog_missing) return;
+    std::lock_guard<std::mutex> lk(w.mu);
+    set_status(w, 4, tx(T_ERR_NO_DIALOG));
+#else
+    (void)w;
+#endif
+}
+
 void job_install_plugin(Wizard &w) {
     char said[1024] = "";
     pvz2_millennium_answer(1, said, (int)sizeof(said), nullptr);
@@ -1296,7 +1336,10 @@ extern "C" void pvz2_setup_press(int index) {
 #else
             const std::string apk = open_file_dialog(T_DLG_APK, T_FILTER_APK, "*.apk *.xapk *.apkm *.zip", "", "");
 #endif
-            if (apk.empty()) break;
+            if (apk.empty()) {
+                report_missing_dialog(w);
+                break;
+            }
             std::lock_guard<std::mutex> lk(w.mu);
             const std::u8string dir = u8path(apk).parent_path().u8string();
             w.apk_dir.assign(dir.begin(), dir.end());
@@ -1337,7 +1380,10 @@ extern "C" void pvz2_setup_press(int index) {
 #else
             const std::string obb = open_file_dialog(T_DLG_OBB, T_FILTER_OBB, "*.obb", "", apk_dir);
 #endif
-            if (obb.empty()) break;
+            if (obb.empty()) {
+                report_missing_dialog(w);
+                break;
+            }
             std::lock_guard<std::mutex> lk(w.mu);
             w.anyway_obb.clear();
             bool unknown = false;
