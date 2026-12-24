@@ -17,6 +17,11 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <tlhelp32.h>
+#else
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <system_error>
 #endif
 
 namespace {
@@ -34,6 +39,7 @@ struct SteamStrings {
     const char *status_restart_steam;
     const char *status_success;
     const char *status_already;
+    const char *status_failed;
 };
 
 const SteamStrings kStringsES = {
@@ -52,7 +58,8 @@ const SteamStrings kStringsES = {
     "No se encontraron perfiles de Steam",
     "Añadido a Steam. Reinicia Steam para verlo.",
     "Añadido a tu biblioteca de Steam con éxito.",
-    "Plants vs. Zombies 2 ya está en tu biblioteca de Steam."
+    "Plants vs. Zombies 2 ya está en tu biblioteca de Steam.",
+    "No se ha podido cambiar la lista de juegos de Steam. Añade el juego a mano desde Steam."
 };
 
 const SteamStrings kStringsEN = {
@@ -70,7 +77,8 @@ const SteamStrings kStringsEN = {
     "No Steam user profiles found",
     "Added to Steam. Restart Steam to see it.",
     "Successfully added to your Steam library.",
-    "Plants vs. Zombies 2 is already in your Steam library."
+    "Plants vs. Zombies 2 is already in your Steam library.",
+    "Could not change Steam's game list. Add the game by hand from Steam."
 };
 
 const SteamStrings kStringsFR = {
@@ -87,12 +95,13 @@ const SteamStrings kStringsFR = {
     "Aucun profil Steam trouvé",
     "Ajouté à Steam. Redémarrez Steam pour le voir.",
     "Ajouté avec succès à votre bibliothèque Steam.",
-    "Plants vs. Zombies 2 est déjà dans votre bibliothèque Steam."
+    "Plants vs. Zombies 2 est déjà dans votre bibliothèque Steam.",
+    "Impossible de modifier la liste de jeux de Steam. Ajoutez le jeu à la main depuis Steam."
 };
 
 const SteamStrings kStringsDE = {
     L"Plants vs. Zombies 2 - Steam",
-    L"Möchtest du Plants vs. Zombies 2 als factionsfremdes Spiel zu deiner Steam-Bibliothek hinzufügen?\n\n"
+    L"Möchtest du Plants vs. Zombies 2 als Steam-fremdes Spiel zu deiner Steam-Bibliothek hinzufügen?\n\n"
     L"Dies aktiviert Steam Input Controller-Unterstützung, das Steam-Overlay und Screenshots.",
     L"Verknüpfung erfolgreich hinzugefügt!\n\n"
     L"Hinweis: Da Steam gerade läuft, starte Steam bitte neu, damit das Spiel in deiner Bibliothek erscheint.",
@@ -104,7 +113,8 @@ const SteamStrings kStringsDE = {
     "Keine Steam-Profile gefunden",
     "Zu Steam hinzugefügt. Starte Steam neu, um es zu sehen.",
     "Erfolgreich zu deiner Steam-Bibliothek hinzugefügt.",
-    "Plants vs. Zombies 2 ist bereits in deiner Steam-Bibliothek."
+    "Plants vs. Zombies 2 ist bereits in deiner Steam-Bibliothek.",
+    "Die Spieleliste von Steam konnte nicht geändert werden. Füge das Spiel in Steam von Hand hinzu."
 };
 
 const SteamStrings kStringsPT = {
@@ -121,7 +131,8 @@ const SteamStrings kStringsPT = {
     "Nenhum perfil da Steam encontrado",
     "Adicionado à Steam. Reinicie a Steam para ver.",
     "Adicionado à sua biblioteca Steam com sucesso.",
-    "Plants vs. Zombies 2 já está na sua biblioteca Steam."
+    "Plants vs. Zombies 2 já está na sua biblioteca Steam.",
+    "Não foi possível alterar a lista de jogos da Steam. Adicione o jogo manualmente pela Steam."
 };
 
 const SteamStrings kStringsIT = {
@@ -138,7 +149,8 @@ const SteamStrings kStringsIT = {
     "Nessun profilo Steam trovato",
     "Aggiunto a Steam. Riavvia Steam per vederlo.",
     "Aggiunto con successo alla tua libreria di Steam.",
-    "Plants vs. Zombies 2 è già presente nella tua libreria di Steam."
+    "Plants vs. Zombies 2 è già presente nella tua libreria di Steam.",
+    "Impossibile modificare la lista dei giochi di Steam. Aggiungi il gioco a mano da Steam."
 };
 
 const SteamStrings &get_strings_for_locale(const char *loc) {
@@ -313,6 +325,8 @@ void write_null_str(std::vector<uint8_t> &out, const std::string &s) {
     out.push_back(0);
 }
 
+/* Reads the whole file or fails: the caller writes the list back, so an entry or a field this does not understand
+ * must stop it, or the player would lose the games they added by hand. */
 bool parse_vdf_data(const std::vector<uint8_t> &data, std::vector<VdfShortcut> &out) {
     out.clear();
     if (data.empty()) return true;
@@ -325,43 +339,38 @@ bool parse_vdf_data(const std::vector<uint8_t> &data, std::vector<VdfShortcut> &
     while (pos < data.size() && data[pos] == 0) {
         pos++; // skip 0
         std::string idx_str;
-        if (!read_null_str(data, pos, idx_str)) break;
+        if (!read_null_str(data, pos, idx_str)) return false;
         VdfShortcut sc;
-        while (pos < data.size()) {
+        for (;;) {
+            if (pos >= data.size()) return false;
             uint8_t t = data[pos++];
             if (t == 8) break; // end of entry
-            std::string k;
-            if (!read_null_str(data, pos, k)) break;
             VdfField fld;
             fld.type = t;
-            fld.key = k;
+            if (!read_null_str(data, pos, fld.key)) return false;
             if (t == 1) { // string
-                read_null_str(data, pos, fld.str_val);
+                if (!read_null_str(data, pos, fld.str_val)) return false;
             } else if (t == 2) { // int32
-                if (pos + 4 <= data.size()) {
-                    std::memcpy(&fld.int_val, &data[pos], 4);
-                    pos += 4;
-                }
+                if (pos + 4 > data.size()) return false;
+                std::memcpy(&fld.int_val, &data[pos], 4);
+                pos += 4;
             } else if (t == 0) { // submap (tags)
-                while (pos < data.size()) {
+                for (;;) {
+                    if (pos >= data.size()) return false;
                     uint8_t sub_t = data[pos++];
                     if (sub_t == 8) break;
-                    std::string sub_k;
-                    read_null_str(data, pos, sub_k);
-                    if (sub_t == 1) {
-                        std::string sub_v;
-                        read_null_str(data, pos, sub_v);
-                        fld.submap_strings.push_back(sub_v);
-                    } else if (sub_t == 2) {
-                        pos += 4;
-                    }
+                    std::string sub_k, sub_v;
+                    if (sub_t != 1 || !read_null_str(data, pos, sub_k) || !read_null_str(data, pos, sub_v)) return false;
+                    fld.submap_strings.push_back(sub_v);
                 }
+            } else {
+                return false;
             }
             sc.fields.push_back(fld);
         }
         out.push_back(sc);
     }
-    return true;
+    return pos < data.size() && data[pos] == 8;
 }
 
 std::vector<uint8_t> serialize_vdf_data(const std::vector<VdfShortcut> &scs) {
@@ -504,55 +513,132 @@ std::string get_current_exe_dir(const std::string &exe_path) {
 
 #else
 
+namespace fs = std::filesystem;
+
 std::string get_steam_install_dir() {
-    const char *home = getenv("HOME");
-    if (!home) return "";
-    std::string s1 = std::string(home) + "/.steam/steam";
-    std::string s2 = std::string(home) + "/.local/share/Steam";
-    std::ifstream f1(s1 + "/steam.sh");
-    if (f1) return s1;
-    std::ifstream f2(s2 + "/steam.sh");
-    if (f2) return s2;
-    return s1;
+    const char *home = std::getenv("HOME");
+    if (!home || !home[0]) return "";
+    std::error_code ec;
+    for (const char *sub : {".steam/steam", ".local/share/Steam"}) {
+        const fs::path p = fs::path(home) / sub;
+        if (fs::exists(p / "steam.sh", ec) || fs::exists(p / "ubuntu12_32", ec)) {
+            const fs::path real = fs::canonical(p, ec);
+            return ec ? p.string() : real.string();
+        }
+    }
+    return "";
+}
+
+/* The account that signed in last (config/loginusers.vdf), or 0. Older clients mark it with "MostRecent"; the 64-bit
+ * Linux client only keeps each account's "timestamp". userdata/ names its folders by the low 32 bits of the SteamID. */
+uint32_t last_steam_user(const std::string &steam_path) {
+    std::ifstream in(steam_path + "/config/loginusers.vdf");
+    std::string line;
+    uint64_t current = 0, newest = 0, newest_time = 0;
+    while (std::getline(in, line)) {
+        std::vector<std::string> words; /* the quoted words of the line */
+        for (size_t a = line.find('"'); a != std::string::npos; a = line.find('"', a)) {
+            const size_t b = line.find('"', a + 1);
+            if (b == std::string::npos) break;
+            words.push_back(line.substr(a + 1, b - a - 1));
+            a = b + 1;
+        }
+        if (words.size() == 1 && words[0].size() == 17 && words[0].find_first_not_of("0123456789") == std::string::npos)
+            current = std::strtoull(words[0].c_str(), nullptr, 10);
+        else if (words.size() == 2 && SDL_strcasecmp(words[0].c_str(), "MostRecent") == 0 && words[1] == "1")
+            return (uint32_t)current;
+        else if (words.size() == 2 && SDL_strcasecmp(words[0].c_str(), "timestamp") == 0) {
+            const uint64_t when = std::strtoull(words[1].c_str(), nullptr, 10);
+            if (when > newest_time) {
+                newest_time = when;
+                newest = current;
+            }
+        }
+    }
+    return (uint32_t)newest;
 }
 
 std::vector<std::string> get_steam_userdata_paths(const std::string &steam_path) {
-    std::vector<std::string> res;
-    res.push_back(steam_path + "/userdata");
-    return res;
+    std::vector<std::string> results;
+    std::error_code ec;
+    const fs::path udata = fs::path(steam_path) / "userdata";
+    if (const uint32_t user = last_steam_user(steam_path)) {
+        const fs::path p = udata / std::to_string(user);
+        if (fs::is_directory(p, ec)) return {p.string()};
+    }
+    for (fs::directory_iterator it(udata, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        std::error_code e2;
+        if (name != "0" && name.find_first_not_of("0123456789") == std::string::npos && it->is_directory(e2))
+            results.push_back(it->path().string());
+    }
+    return results;
 }
 
 bool is_steam_process_running() {
+    std::error_code ec;
+    for (fs::directory_iterator it("/proc", ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string pid = it->path().filename().string();
+        if (pid.find_first_not_of("0123456789") != std::string::npos) continue;
+        std::ifstream f(it->path() / "comm");
+        std::string comm;
+        if (std::getline(f, comm) && comm == "steam") return true;
+    }
     return false;
 }
 
+/* In an AppImage the running file sits in a mount point that changes on every start: Steam must start the .AppImage. */
 std::string get_current_exe_full_path() {
-    return "pvz2";
+    if (const char *image = std::getenv("APPIMAGE"); image && image[0]) return image;
+    std::error_code ec;
+    const fs::path p = fs::read_symlink("/proc/self/exe", ec);
+    return ec ? std::string() : p.string();
 }
 
-std::string get_current_exe_dir(const std::string &) {
-    return ".";
+std::string get_current_exe_dir(const std::string &exe_path) {
+    return fs::path(exe_path).parent_path().string();
 }
 
 #endif
 
-bool check_if_already_in_vdf(const std::vector<VdfShortcut> &scs, const std::string &exe_path) {
-    std::string norm_exe = exe_path;
-    for (char &c : norm_exe) {
+#ifdef _WIN32
+const char *const kSep = "\\";
+#else
+const char *const kSep = "/";
+#endif
+
+std::string shortcuts_path(const std::string &user_dir) {
+    return user_dir + kSep + "config" + kSep + "shortcuts.vdf";
+}
+
+void make_dir(const std::string &path) {
+#ifdef _WIN32
+    CreateDirectoryA(path.c_str(), NULL);
+#else
+    std::error_code ec;
+    fs::create_directories(path, ec);
+#endif
+}
+
+/* Same file? Windows paths ignore case and slash direction. */
+std::string comparable_path(std::string p) {
+#ifdef _WIN32
+    for (char &c : p) {
         if (c == '/') c = '\\';
         c = (char)tolower(c);
     }
+#endif
+    return p;
+}
 
+bool check_if_already_in_vdf(const std::vector<VdfShortcut> &scs, const std::string &exe_path) {
+    const std::string norm_exe = comparable_path(exe_path);
     for (const auto &sc : scs) {
         std::string e = sc.get_string("Exe");
         if (e.size() >= 2 && e.front() == '"' && e.back() == '"') {
             e = e.substr(1, e.size() - 2);
         }
-        for (char &c : e) {
-            if (c == '/') c = '\\';
-            c = (char)tolower(c);
-        }
-        if (e == norm_exe) return true;
+        if (comparable_path(e) == norm_exe) return true;
     }
     return false;
 }
@@ -625,9 +711,8 @@ std::vector<uint8_t> load_artwork_bytes(const std::string &filename, int rc_id, 
 }
 
 void install_steam_artwork(const std::string &user_dir, uint32_t unsigned_appid, const std::string &current_dir) {
-#ifdef _WIN32
-    std::string grid_dir = user_dir + "\\config\\grid";
-    CreateDirectoryA(grid_dir.c_str(), NULL);
+    std::string grid_dir = user_dir + kSep + "config" + kSep + "grid";
+    make_dir(grid_dir);
 
     std::string id_str = std::to_string(unsigned_appid);
     uint64_t appid_64 = (static_cast<uint64_t>(unsigned_appid) << 32) | 0x02000000ULL;
@@ -645,38 +730,99 @@ void install_steam_artwork(const std::string &user_dir, uint32_t unsigned_appid,
 
     // 1. Grid capsule (vertical and horizontal fallback)
     if (!grid_bytes.empty()) {
-        write_file(grid_dir + "\\" + id_str + "p.png", grid_bytes);
-        write_file(grid_dir + "\\" + id_str + ".png", grid_bytes);
-        write_file(grid_dir + "\\" + id64_str + "p.png", grid_bytes);
-        write_file(grid_dir + "\\" + id64_str + ".png", grid_bytes);
+        write_file(grid_dir + kSep + id_str + "p.png", grid_bytes);
+        write_file(grid_dir + kSep + id_str + ".png", grid_bytes);
+        write_file(grid_dir + kSep + id64_str + "p.png", grid_bytes);
+        write_file(grid_dir + kSep + id64_str + ".png", grid_bytes);
         pvz2_log("[steam] Installed Grid artwork (%zu bytes) to %s", grid_bytes.size(), grid_dir.c_str());
     }
 
     // 2. Hero banner
     if (!hero_bytes.empty()) {
-        write_file(grid_dir + "\\" + id_str + "_hero.png", hero_bytes);
-        write_file(grid_dir + "\\" + id64_str + "_hero.png", hero_bytes);
+        write_file(grid_dir + kSep + id_str + "_hero.png", hero_bytes);
+        write_file(grid_dir + kSep + id64_str + "_hero.png", hero_bytes);
         pvz2_log("[steam] Installed Hero artwork (%zu bytes) to %s", hero_bytes.size(), grid_dir.c_str());
     }
 
     // 3. Logo
     if (!logo_bytes.empty()) {
-        write_file(grid_dir + "\\" + id_str + "_logo.png", logo_bytes);
-        write_file(grid_dir + "\\" + id64_str + "_logo.png", logo_bytes);
+        write_file(grid_dir + kSep + id_str + "_logo.png", logo_bytes);
+        write_file(grid_dir + kSep + id64_str + "_logo.png", logo_bytes);
         pvz2_log("[steam] Installed Logo artwork (%zu bytes) to %s", logo_bytes.size(), grid_dir.c_str());
     }
 
     // 4. Logo position config JSON
     const char *logo_json = "{\"nVersion\":1,\"logoPosition\":{\"pinnedPosition\":\"CenterCenter\",\"nWidthPct\":49.87452948557086,\"nHeightPct\":74.30555555555554}}\n";
     {
-        std::ofstream jf(grid_dir + "\\" + id_str + ".json", std::ios::trunc);
+        std::ofstream jf(grid_dir + kSep + id_str + ".json", std::ios::trunc);
         if (jf) jf << logo_json;
     }
     {
-        std::ofstream jf(grid_dir + "\\" + id64_str + ".json", std::ios::trunc);
+        std::ofstream jf(grid_dir + kSep + id64_str + ".json", std::ios::trunc);
         if (jf) jf << logo_json;
     }
+}
+
+/* What Steam shows as the game's icon. Windows takes it from the exe; elsewhere it must be a picture: the biggest PNG
+ * inside assets/icon.ico, saved next to the other artwork (an AppImage's own files are not there while it is closed). */
+std::string install_steam_icon(const std::string &user_dir, uint32_t unsigned_appid, const std::string &exe) {
+#ifdef _WIN32
+    (void)user_dir;
+    (void)unsigned_appid;
+    return exe;
+#else
+    (void)exe;
+    char *base = pvz2_host_install_path();
+    if (!base) return "";
+    std::ifstream in(std::string(base) + "assets/icon.ico", std::ios::binary);
+    SDL_free(base);
+    const std::string ico((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    auto le = [&ico](size_t at, int n) {
+        uint32_t v = 0;
+        for (int i = 0; i < n; ++i) v |= (uint32_t)(uint8_t)ico[at + (size_t)i] << (8 * i);
+        return v;
+    };
+    if (ico.size() < 6) return "";
+    size_t best_at = 0, best_size = 0;
+    const size_t count = le(4, 2);
+    for (size_t i = 0; i < count && 6 + (i + 1) * 16 <= ico.size(); ++i) {
+        const size_t size = le(6 + i * 16 + 8, 4), at = le(6 + i * 16 + 12, 4);
+        if (size <= best_size || at > ico.size() || size > ico.size() - at) continue;
+        if (ico.compare(at, 4, "\x89PNG") != 0) continue;
+        best_at = at;
+        best_size = size;
+    }
+    if (!best_size) return "";
+    const std::string path = user_dir + "/config/grid/" + std::to_string(unsigned_appid) + "_icon.png";
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(ico.data() + best_at, (std::streamsize)best_size);
+    return out ? path : std::string();
 #endif
+}
+
+/* Replaces shortcuts.vdf. Returns false when it could not be written whole. */
+bool write_shortcuts(const std::string &path, const std::vector<uint8_t> &bytes) {
+#ifdef _WIN32
+    const std::string &target = path;
+#else
+    const std::string target = path + ".pvz2tmp";
+#endif
+    {
+        std::ofstream out(target, std::ios::binary | std::ios::trunc);
+        if (!out) return false;
+        out.write(reinterpret_cast<const char *>(bytes.data()), (std::streamsize)bytes.size());
+        out.close();
+        if (!out) return false;
+    }
+#ifndef _WIN32
+    std::error_code ec;
+    fs::rename(target, path, ec);
+    if (ec) {
+        fs::remove(target, ec);
+        return false;
+    }
+#endif
+    return true;
 }
 
 } // namespace
@@ -705,16 +851,17 @@ extern "C" int pvz2_add_to_steam(char *msg_out, int msg_cap, const char *locale)
     }
 
     std::string current_exe = get_current_exe_full_path();
+    if (current_exe.empty()) {
+        if (msg_out && msg_cap > 0) std::snprintf(msg_out, msg_cap, "%s", str.status_failed);
+        return 0;
+    }
     std::string current_dir = get_current_exe_dir(current_exe);
     int added_count = 0;
     int already_count = 0;
 
     for (const auto &udir : user_dirs) {
-        std::string config_dir = udir + "\\config";
-#ifdef _WIN32
-        CreateDirectoryA(config_dir.c_str(), NULL);
-#endif
-        std::string vdf_path = config_dir + "\\shortcuts.vdf";
+        make_dir(udir + kSep + "config");
+        std::string vdf_path = shortcuts_path(udir);
         std::vector<uint8_t> vdf_bytes;
         {
             std::ifstream in(vdf_path, std::ios::binary);
@@ -725,8 +872,9 @@ extern "C" int pvz2_add_to_steam(char *msg_out, int msg_cap, const char *locale)
         }
 
         std::vector<VdfShortcut> shortcuts;
-        if (!vdf_bytes.empty()) {
-            parse_vdf_data(vdf_bytes, shortcuts);
+        if (!parse_vdf_data(vdf_bytes, shortcuts)) {
+            pvz2_log("[steam] %s is not in a format this port knows: left alone", vdf_path.c_str());
+            continue;
         }
 
         std::string app_name = "Plants vs. Zombies 2";
@@ -752,8 +900,8 @@ extern "C" int pvz2_add_to_steam(char *msg_out, int msg_cap, const char *locale)
         ns.set_int("appid", appid);
         ns.set_string("AppName", app_name);
         ns.set_string("Exe", "\"" + current_exe + "\"");
-        ns.set_string("StartDir", "\"" + current_dir + "\\\"");
-        ns.set_string("icon", current_exe);
+        ns.set_string("StartDir", "\"" + current_dir + kSep + "\"");
+        ns.set_string("icon", install_steam_icon(udir, unsigned_appid, current_exe));
         ns.set_string("ShortcutPath", "");
         ns.set_string("LaunchOptions", "");
         ns.set_int("IsHidden", 0);
@@ -775,10 +923,7 @@ extern "C" int pvz2_add_to_steam(char *msg_out, int msg_cap, const char *locale)
         shortcuts.push_back(ns);
 
         std::vector<uint8_t> new_bytes = serialize_vdf_data(shortcuts);
-        std::ofstream out(vdf_path, std::ios::binary | std::ios::trunc);
-        if (out) {
-            out.write(reinterpret_cast<const char*>(new_bytes.data()), new_bytes.size());
-            out.close();
+        if (write_shortcuts(vdf_path, new_bytes)) {
             added_count++;
             pvz2_log("[steam] Added shortcut to %s (appid: %d)", vdf_path.c_str(), appid);
         }
@@ -787,7 +932,9 @@ extern "C" int pvz2_add_to_steam(char *msg_out, int msg_cap, const char *locale)
     set_steam_asked_in_config();
 
     if (msg_out && msg_cap > 0) {
-        if (added_count == 0 && already_count > 0) {
+        if (added_count == 0 && already_count == 0) {
+            std::snprintf(msg_out, msg_cap, "%s", str.status_failed);
+        } else if (added_count == 0) {
             std::snprintf(msg_out, msg_cap, "%s", str.status_already);
         } else if (is_steam_process_running()) {
             std::snprintf(msg_out, msg_cap, "%s", str.status_restart_steam);
@@ -799,10 +946,8 @@ extern "C" int pvz2_add_to_steam(char *msg_out, int msg_cap, const char *locale)
 }
 
 extern "C" int pvz2_steam_shortcut_should_ask(void) {
-#ifdef _WIN32
     // If the game was launched FROM Steam, Steam environment variables are present
-    if (GetEnvironmentVariableA("SteamAppId", NULL, 0) > 0 ||
-        GetEnvironmentVariableA("SteamGameId", NULL, 0) > 0) {
+    if (SDL_getenv("SteamAppId") || SDL_getenv("SteamGameId")) {
         return 0;
     }
 
@@ -816,9 +961,10 @@ extern "C" int pvz2_steam_shortcut_should_ask(void) {
     // Check if already in Steam's shortcuts.vdf
     std::string current_exe = get_current_exe_full_path();
     std::vector<std::string> user_dirs = get_steam_userdata_paths(steam_dir);
+    if (user_dirs.empty()) return 0; // nobody has signed in yet: ask another day
     bool already_present = false;
     for (const auto &udir : user_dirs) {
-        std::string vdf = udir + "\\config\\shortcuts.vdf";
+        std::string vdf = shortcuts_path(udir);
         std::ifstream in(vdf, std::ios::binary);
         if (in) {
             std::vector<uint8_t> b((std::istreambuf_iterator<char>(in)),
@@ -838,18 +984,32 @@ extern "C" int pvz2_steam_shortcut_should_ask(void) {
         return 0;
     }
     return 1;
-#else
-    return 0;
-#endif
 }
 
-#ifdef _WIN32
 static std::string steam_utf8(const wchar_t *w) {
     if (!w || !w[0]) return {};
+#ifndef _WIN32
+    std::string s; /* wchar_t is a whole code point here; these texts stay below U+10000 */
+    for (; *w; ++w) {
+        const uint32_t c = (uint32_t)*w;
+        if (c < 0x80) {
+            s += (char)c;
+        } else if (c < 0x800) {
+            s += (char)(0xC0 | (c >> 6));
+            s += (char)(0x80 | (c & 0x3F));
+        } else {
+            s += (char)(0xE0 | (c >> 12));
+            s += (char)(0x80 | ((c >> 6) & 0x3F));
+            s += (char)(0x80 | (c & 0x3F));
+        }
+    }
+    return s;
+#else
     const int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
     std::string s((std::size_t)(n > 0 ? n - 1 : 0), '\0');
     if (n > 1) WideCharToMultiByte(CP_UTF8, 0, w, -1, &s[0], n, NULL, NULL);
     return s;
+#endif
 }
 
 static const char *steam_locale(const char *locale) {
@@ -857,22 +1017,15 @@ static const char *steam_locale(const char *locale) {
     const pvz2_config_t *cfg = pvz2_config();
     return (cfg && cfg->user_locale[0]) ? cfg->user_locale : "es_ES";
 }
-#endif
 
 extern "C" const char *pvz2_steam_shortcut_question(const char *locale) {
-#ifdef _WIN32
     static std::string text;
     text = steam_utf8(get_strings_for_locale(steam_locale(locale)).prompt);
     return text.c_str();
-#else
-    (void)locale;
-    return "";
-#endif
 }
 
 extern "C" void pvz2_steam_shortcut_answer(int yes, char *msg_out, int msg_cap, const char *locale) {
     if (msg_out && msg_cap > 0) msg_out[0] = '\0';
-#ifdef _WIN32
     locale = steam_locale(locale);
     set_steam_asked_in_config();
     if (!yes) return;
@@ -882,38 +1035,34 @@ extern "C" void pvz2_steam_shortcut_answer(int yes, char *msg_out, int msg_cap, 
     const std::string text = ok ? steam_utf8(is_steam_process_running() ? str.notice_running : str.notice_success)
                                 : std::string(status);
     if (msg_out && msg_cap > 0) std::snprintf(msg_out, (std::size_t)msg_cap, "%s", text.c_str());
-#else
-    (void)yes;
-    (void)locale;
-#endif
 }
 
 extern "C" void pvz2_check_steam_shortcut_prompt(void) {
-#ifdef _WIN32
     if (!pvz2_steam_shortcut_should_ask()) return;
 
-    const pvz2_config_t *cfg = pvz2_config();
-    const char *locale = (cfg && cfg->user_locale[0]) ? cfg->user_locale : "es_ES";
-    const SteamStrings &str = get_strings_for_locale(locale);
+    const SteamStrings &str = get_strings_for_locale(steam_locale(nullptr));
+    const std::string title = steam_utf8(str.title), prompt = steam_utf8(str.prompt);
+#ifdef _WIN32
+    const bool yes = MessageBoxW(NULL, str.prompt, str.title,
+                                 MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND) == IDYES;
+#else
+    const SDL_MessageBoxButtonData buttons[] = {
+        {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "OK"},
+        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "No"},
+    };
+    const SDL_MessageBoxData data = {SDL_MESSAGEBOX_INFORMATION, nullptr, title.c_str(), prompt.c_str(), 2, buttons, nullptr};
+    int id = 0;
+    const bool yes = SDL_ShowMessageBox(&data, &id) == 0 && id == 1;
+#endif
 
-    // Show native Yes/No dialog
-    int btn = MessageBoxW(NULL, str.prompt, str.title,
-                          MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND);
-
-    // Record that we have asked so it won't prompt again
-    set_steam_asked_in_config();
-
-    if (btn == IDYES) {
-        char status[256] = {0};
-        pvz2_add_to_steam(status, sizeof(status), locale);
-
-        if (is_steam_process_running()) {
-            MessageBoxW(NULL, str.notice_running, str.title,
-                        MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND);
-        } else {
-            MessageBoxW(NULL, str.notice_success, str.title,
-                        MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND);
-        }
-    }
+    char said[512] = "";
+    pvz2_steam_shortcut_answer(yes ? 1 : 0, said, (int)sizeof(said), nullptr); /* records that it was asked */
+    if (!said[0]) return;
+#ifdef _WIN32
+    wchar_t wide[512] = L"";
+    MultiByteToWideChar(CP_UTF8, 0, said, -1, wide, 511);
+    MessageBoxW(NULL, wide, str.title, MB_OK | MB_ICONINFORMATION | MB_TOPMOST | MB_SETFOREGROUND);
+#else
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, title.c_str(), said, nullptr);
 #endif
 }

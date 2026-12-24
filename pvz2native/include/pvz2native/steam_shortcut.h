@@ -10,7 +10,7 @@ extern "C" {
  * are displayed first! */
 void pvz2_check_steam_shortcut_prompt(void);
 
-/* The same question asked by the setup wizard on its own page: whether to ask (Windows, Steam installed, not
+/* The same question asked by the setup wizard on its own page: whether to ask (Steam installed, not
  * started from Steam, not asked before, not already in the library), its text (UTF-8), and the answer (records
  * that it was asked; yes adds the shortcut and writes what to tell the player into msg_out). */
 int pvz2_steam_shortcut_should_ask(void);
