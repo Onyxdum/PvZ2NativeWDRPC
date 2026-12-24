@@ -30,6 +30,7 @@
 
 #include <X11/keysym.h>
 #include <locale.h>
+#include <langinfo.h>
 
 #define SDL_FORK_MESSAGEBOX 1
 #define SDL_SET_LOCALE      1
@@ -784,7 +785,11 @@ static int X11_ShowMessageBoxImpl(const SDL_MessageBoxData *messageboxdata, int 
         if (!origlocale) {
             return SDL_OutOfMemory();
         }
-        (void)setlocale(LC_ALL, "");
+        /* PvZ2Native: when the player's locale is not installed (or is plain C), Xutf8DrawString stops at the
+         * first accented letter. C.UTF-8 draws them all. */
+        if (!setlocale(LC_ALL, "") || SDL_strcmp(nl_langinfo(CODESET), "UTF-8") != 0) {
+            (void)setlocale(LC_ALL, "C.UTF-8");
+        }
     }
 #endif
 
