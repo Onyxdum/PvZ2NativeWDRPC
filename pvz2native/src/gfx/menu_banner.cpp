@@ -214,6 +214,12 @@ void uploaded(int dim, bool alpha, std::uint32_t texture) {
     start();
 }
 
+bool is_menu_atlas(std::uint32_t texture) {
+    if (texture == 0) return false;
+    std::lock_guard<std::mutex> lk(g_lock);
+    return std::find(g_color, g_color + kAreaCount, texture) != g_color + kAreaCount;
+}
+
 void deleted(std::uint32_t texture) {
     if (texture == 0) return;
     std::lock_guard<std::mutex> lk(g_lock);

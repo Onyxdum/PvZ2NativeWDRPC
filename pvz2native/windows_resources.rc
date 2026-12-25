@@ -134,6 +134,10 @@
 322 RCDATA "../assets/config/sandbox_icon.png"
 323 RCDATA "../assets/config/btn_sandbox_menu.bmp"
 324 RCDATA "../assets/config/btn_sandbox_menu_down.bmp"
+325 RCDATA "../assets/config/btn_jukebox_menu.bmp"
+326 RCDATA "../assets/config/btn_jukebox_menu_down.bmp"
+327 RCDATA "../assets/config/btn_settings_menu.bmp"
+328 RCDATA "../assets/config/btn_settings_menu_down.bmp"
 
 /* Steam Grid Artwork (350-352) */
 350 RCDATA "../assets/steam/Grid.png"

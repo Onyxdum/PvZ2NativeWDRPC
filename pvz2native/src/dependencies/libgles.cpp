@@ -12,6 +12,7 @@
 #include <pvz2native/config.h>
 #include <pvz2native/diagnostics/verbose.h>
 #include <pvz2native/gfx/gl_requirements.h>
+#include <pvz2native/game/sandbox.h>
 #include <pvz2native/gfx/cloud_icon.h>
 #include <pvz2native/gfx/feastivus_art.h>
 #include <pvz2native/gfx/joust_avatars.h>
@@ -470,7 +471,9 @@ void gl_glDrawArrays(GuestCall &c) {
      * on every draw, each one a driver sync point (very costly on virtual GPUs). Only paid
      * when [gl] strict is on. */
     if (!gl_strict_enabled()) {
+        if (pvz2_sandbox_menu_replace_draw(c.arg(0), (int)c.arg(1), (int)c.arg(2))) return;
         glDrawArrays(c.arg(0), c.arg(1), c.arg(2));
+        pvz2_sandbox_menu_after_draw(c.arg(0), (int)c.arg(1), (int)c.arg(2));
         return;
     }
     /* The composite pass is the draw that happens with the window bound.
@@ -523,8 +526,10 @@ void gl_glDrawArrays(GuestCall &c) {
         }
     }
     log_gl_step(c, "glDrawArrays first,count", (int)c.arg(1), (int)c.arg(2));
+    if (pvz2_sandbox_menu_replace_draw(c.arg(0), (int)c.arg(1), (int)c.arg(2))) return;
     glDrawArrays(c.arg(0), c.arg(1), c.arg(2));
     if (gl_peek_error_for_draw(c, "glDrawArrays")) dump_draw_state(c);
+    pvz2_sandbox_menu_after_draw(c.arg(0), (int)c.arg(1), (int)c.arg(2));
 
     /* What the composite actually PUT on the window.
      *

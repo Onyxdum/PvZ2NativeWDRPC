@@ -256,6 +256,8 @@ const Setting kSettings[] = {
      offsetof(pvz2_config_t, mute_in_background), 0,
      "Silence game audio while the window is unfocused or minimized. Default off.",
      nullptr, "0"},
+    {"game", "jukebox_volume", nullptr, Kind::kInt, offsetof(pvz2_config_t, jukebox_volume), 0,
+     "Volume of the Jukebox, 0 to 100. -1 = as loud as the game's own music.", nullptr, "-1"},
     {"game", "difficulty", nullptr, Kind::kLower,
      offsetof(pvz2_config_t, difficulty), sizeof(g_config.difficulty),
      "Game difficulty mode: auto, off, 1..8, hard_plus, hard_plus_plus, point_zero.\n"
@@ -1768,6 +1770,7 @@ extern "C" void pvz2_config_load(const char *ini_path, const char *base_dir) {
     g_config.use_cdn = 1;
     g_config.allow_repeat_quests = 1;
     g_config.achievement_notifications = 1;
+    g_config.jukebox_volume = -1;
     g_config.persist_saves = 1;
     g_config.gamepad_enabled = 1;
     g_config.gamepad_stick_speed = 1.6f;
@@ -2257,9 +2260,8 @@ extern "C" int pvz2_config_update_discord_enabled(int enabled) {
     return 1;
 }
 
-extern "C" int pvz2_config_update_achievement_notifications(int enabled) {
-    g_config.achievement_notifications = enabled ? 1 : 0;
-
+/* Changes one value of config.ini and leaves the rest of the file alone. */
+static int save_ini_value(const char *section, const char *key, const char *value) {
     char *base = pvz2_host_data_path();
     if (!base) return 0;
     const std::string ini_path = std::string(base) + "config.ini";
@@ -2271,12 +2273,22 @@ extern "C" int pvz2_config_update_achievement_notifications(int enabled) {
         while (std::fgets(buf, sizeof(buf), f)) lines.push_back(buf);
         std::fclose(f);
     }
-    patch_ini_section_key(lines, "game", "achievement_notifications", enabled ? "1" : "0");
+    patch_ini_section_key(lines, section, key, value);
     FILE *f = std::fopen(ini_path.c_str(), "wb");
     if (!f) return 0;
     for (const auto &l : lines) std::fputs(l.c_str(), f);
     std::fclose(f);
     return 1;
+}
+
+extern "C" int pvz2_config_update_achievement_notifications(int enabled) {
+    g_config.achievement_notifications = enabled ? 1 : 0;
+    return save_ini_value("game", "achievement_notifications", enabled ? "1" : "0");
+}
+
+extern "C" int pvz2_config_update_jukebox_volume(int volume) {
+    g_config.jukebox_volume = volume < 0 ? 0 : volume > 100 ? 100 : volume;
+    return save_ini_value("game", "jukebox_volume", std::to_string(g_config.jukebox_volume).c_str());
 }
 
 extern "C" int pvz2_config_update_gamepad_stick_param(int which, float value, int persist) {

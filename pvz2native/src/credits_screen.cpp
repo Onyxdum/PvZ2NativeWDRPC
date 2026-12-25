@@ -474,7 +474,7 @@ static void SDLCALL credits_music_audio_cb(void *, Uint8 *stream, int len) {
         }
     }
 
-    const float base_gain = pvz2_audio_is_bg_muted()
+    const float base_gain = pvz2_audio_is_bg_muted() || pvz2_audio_is_game_silenced()
                                 ? 0.0f
                                 : (((float)g_music_vol_pct.load(std::memory_order_relaxed) / 100.0f) * kCreditsMusicMasterGain);
     const float fade_step = (g_music_spec.freq > 0)

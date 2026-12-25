@@ -4,6 +4,7 @@
 #include <pvz2native/config_screen.h>
 #include <pvz2native/credits_screen.h>
 #include <pvz2native/friends_screen.h>
+#include <pvz2native/jukebox_screen.h>
 #include <pvz2native/game/sandbox.h>
 #include <pvz2native/host_assets.h>
 #include <pvz2native/host_paths.h>
@@ -1006,7 +1007,7 @@ void check_updates_worker() {
 bool good_moment() {
     return pvz2_game_on_main_menu() && !pvz2_game_in_transition() && !config_screen_is_open() &&
            !achievements_screen_is_open() && !credits_screen_is_open() && !friends_screen_is_open() &&
-           !pvz2_sandbox_ui_is_open();
+           !pvz2_sandbox_ui_is_open() && !jukebox_screen_is_open();
 }
 
 }  // namespace

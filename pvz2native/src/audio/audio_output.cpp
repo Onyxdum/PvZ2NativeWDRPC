@@ -13,6 +13,7 @@
 
 #include <SDL.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -46,10 +47,31 @@ int g_channels = 0, g_rate = 0, g_bits = 0;
 std::atomic<std::uint64_t> g_underruns{0};
 std::atomic<std::uint64_t> g_enqueue_fails{0};
 std::atomic<bool> g_window_focused{true};
+std::atomic<bool> g_silenced{false}; /* pvz2_audio_silence_game */
+float g_silence_gain = 1.0f;         /* audio thread */
 
 /* A runaway producer must not grow this without bound. The game keeps only a
  * handful of buffers in flight; far more than that means something is wrong. */
 constexpr std::size_t kMaxQueued = 64;
+
+/* Fades the game out while the Jukebox plays and back in afterwards. The engine keeps running, so its music
+ * goes on from wherever it is. */
+void apply_silence(Uint8 *stream, int len, int channels, int rate, int bits) {
+    const float target = g_silenced.load(std::memory_order_relaxed) ? 0.0f : 1.0f;
+    if (g_silence_gain == 1.0f && target == 1.0f) return;
+    if (bits == 8 || channels <= 0 || rate <= 0 || (g_silence_gain == 0.0f && target == 0.0f)) {
+        g_silence_gain = target;
+        if (target == 0.0f) std::memset(stream, bits == 8 ? 0x80 : 0, (std::size_t)len);
+        return;
+    }
+    const float step = 1.0f / ((float)rate * 0.4f);
+    auto *s = reinterpret_cast<std::int16_t *>(stream);
+    for (int n = len / (2 * channels); n > 0; --n) {
+        g_silence_gain = target > g_silence_gain ? std::min(target, g_silence_gain + step)
+                                                 : std::max(target, g_silence_gain - step);
+        for (int c = 0; c < channels; ++c, ++s) *s = (std::int16_t)((float)*s * g_silence_gain);
+    }
+}
 
 /* Pulls `len` bytes out of the FIFO. Runs on SDL's audio thread and touches
  * host memory only. Silence-fills whatever it cannot satisfy, which is what an
@@ -98,10 +120,12 @@ void SDLCALL audio_callback(void * /*user*/, Uint8 *stream, int len) {
      * immediately want g_lock back, and this is SDL's audio thread, which must
      * return in time for the next block. */
     const bool produced = g_completed != completed_before;
+    const int channels = g_channels, rate = g_rate, bits = g_bits;
     lk.unlock();
     if (pvz2_audio_is_bg_muted()) {
         std::memset(stream, 0, (std::size_t)len);
     }
+    apply_silence(stream, len, channels, rate, bits);
     if (produced) g_completion_cv.notify_one();
 }
 
@@ -262,6 +286,14 @@ void shutdown() {
 
 extern "C" void pvz2_audio_set_window_focused(int focused) {
     pvz2native::audio::g_window_focused.store(focused != 0, std::memory_order_relaxed);
+}
+
+extern "C" void pvz2_audio_silence_game(int silent) {
+    pvz2native::audio::g_silenced.store(silent != 0, std::memory_order_relaxed);
+}
+
+extern "C" int pvz2_audio_is_game_silenced(void) {
+    return pvz2native::audio::g_silenced.load(std::memory_order_relaxed) ? 1 : 0;
 }
 
 extern "C" int pvz2_audio_is_bg_muted(void) {

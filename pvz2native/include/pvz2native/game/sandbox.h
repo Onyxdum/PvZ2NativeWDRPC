@@ -30,6 +30,8 @@ void pvz2_sandbox_ui_open(void);
 void pvz2_sandbox_ui_close(void);
 int  pvz2_sandbox_ui_is_open(void);
 int  pvz2_sandbox_ui_handle_event(const SDL_Event *e, SDL_Window *window);
+/* The controller in the panel: the D-pad walks and changes the rows, A uses one, Y / Start play, B / Back close. */
+void pvz2_sandbox_ui_pad_button(int button, int down);
 void pvz2_sandbox_ui_draw(SDL_Window *window);
 void pvz2_sandbox_ui_shutdown(void);
 
@@ -37,6 +39,14 @@ void pvz2_sandbox_ui_shutdown(void);
  * the same). Shown only while the menu itself is; the event call returns 1 when the button took the event. */
 int  pvz2_sandbox_menu_button_event(const SDL_Event *e, SDL_Window *window);
 void pvz2_sandbox_menu_button_draw(SDL_Window *window);
+/* Those buttons belong under the game's windows and fades, so they are drawn inside its frame: libgles.cpp calls
+ * _after_draw behind every glDrawArrays, and the one that paints the wrench is followed by ours. _frame_begin
+ * goes before each game frame. */
+void pvz2_sandbox_menu_frame_begin(void);
+/* The corner button that opens the port's settings is the game's Google Play one: its quad is replaced by a gear in
+ * the menu's own style. Goes before each glDrawArrays; 1 = drawn, skip the game's. */
+int  pvz2_sandbox_menu_replace_draw(unsigned mode, int first, int count);
+void pvz2_sandbox_menu_after_draw(unsigned mode, int first, int count);
 
 #ifdef __cplusplus
 }

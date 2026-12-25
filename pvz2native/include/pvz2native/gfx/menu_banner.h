@@ -34,6 +34,8 @@ int match_color(const void *etc1, int image_size, int width, int height);
 int match_alpha(const void *alpha, int width, int height);
 void uploaded(int dim, bool alpha, std::uint32_t texture);
 void deleted(std::uint32_t texture);
+/* Whether `texture` is the main menu atlas (its colour half). */
+bool is_menu_atlas(std::uint32_t texture);
 
 /* GL thread, between frames. */
 void tick_gl();

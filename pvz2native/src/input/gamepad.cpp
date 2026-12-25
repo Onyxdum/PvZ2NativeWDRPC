@@ -5,6 +5,8 @@
 #include "pvz2native/config_screen.h"
 #include "pvz2native/achievements.h"
 #include "pvz2native/friends_screen.h"
+#include "pvz2native/jukebox_screen.h"
+#include "pvz2native/game/sandbox.h"
 #include "pvz2native/input/input_queue.h"
 #include "pvz2native/surface.h"
 #include "pvz2native/game/symbols.h"
@@ -227,6 +229,12 @@ private:
     void sweep_tile_for_pickups();
     void note_controller_used();
     bool ensure_icon_texture();
+    bool port_menu_button(Uint32 type);
+public:
+    bool pointing() const { return panel_pointer_; }
+    bool in_use() const { return controller_mode_ && controller_ready(); }
+    bool draw_prompt(int icon, float cx, float cy, float h);
+private:
     void draw_icon(int icon, float cx, float cy, float h) const;
     void draw_corner_box(float x, float y, float w, float h, int style, float pulse, float H) const;
     void draw_seed_frame(float x, float y, float w, float h, float pulse, float H) const;
@@ -239,6 +247,9 @@ private:
     bool is_our_controller_instance(SDL_JoystickID instance_id) const;
     bool controller_ready() const;
     bool overlay_open() const;
+    bool port_panel_open() const;
+    bool panel_pointer_ = false; /* the stick is aiming the pointer in one of those panels */
+    bool panel_was_open_ = false;
 
     SDL_Window *window_ = nullptr;
     SDL_GameController *controller_ = nullptr;
@@ -492,7 +503,13 @@ bool GamepadModule::controller_ready() const {
 
 bool GamepadModule::overlay_open() const {
     /* Settings and quit-confirm both report open via this flag; the friends list has its own. */
-    return config_screen_is_open() != 0 || friends_screen_is_open() != 0;
+    return config_screen_is_open() != 0 || friends_screen_is_open() != 0 ||
+           port_panel_open();
+}
+
+/* The Sandbox and Jukebox panels: they take every button, and A clicks once the stick has moved the pointer. */
+bool GamepadModule::port_panel_open() const {
+    return pvz2_sandbox_ui_is_open() != 0 || jukebox_screen_is_open() != 0;
 }
 
 bool GamepadModule::is_our_controller_instance(SDL_JoystickID instance_id) const {
@@ -1088,7 +1105,11 @@ void GamepadModule::inject_ui_mouse_down_at_cursor() {
     down.button.clicks = 1;
     down.button.x = cursor_x_;
     down.button.y = cursor_y_;
-    if (friends_screen_is_open())
+    if (pvz2_sandbox_ui_is_open())
+        pvz2_sandbox_ui_handle_event(&down, window_);
+    else if (jukebox_screen_is_open())
+        jukebox_screen_handle_event(&down);
+    else if (friends_screen_is_open())
         friends_screen_handle_event(&down);
     else if (achievements_screen_is_open())
         achievements_screen_handle_event(&down);
@@ -1110,12 +1131,29 @@ void GamepadModule::inject_ui_mouse_up_at_cursor() {
     up.button.clicks = 1;
     up.button.x = cursor_x_;
     up.button.y = cursor_y_;
-    if (friends_screen_is_open())
+    if (pvz2_sandbox_ui_is_open())
+        pvz2_sandbox_ui_handle_event(&up, window_);
+    else if (jukebox_screen_is_open())
+        jukebox_screen_handle_event(&up);
+    else if (friends_screen_is_open())
         friends_screen_handle_event(&up);
     else if (achievements_screen_is_open())
         achievements_screen_handle_event(&up);
     else
         config_screen_handle_event(&up);
+}
+
+/* A over one of the port's own buttons on the main menu (Sandbox, Jukebox), which the game knows nothing of. */
+bool GamepadModule::port_menu_button(Uint32 type) {
+    if (window_) SDL_GetMouseState(&cursor_x_, &cursor_y_);
+    SDL_Event e;
+    std::memset(&e, 0, sizeof(e));
+    e.type = type;
+    e.button.button = SDL_BUTTON_LEFT;
+    e.button.state = type == SDL_MOUSEBUTTONDOWN ? SDL_PRESSED : SDL_RELEASED;
+    e.button.x = cursor_x_;
+    e.button.y = cursor_y_;
+    return pvz2_sandbox_menu_button_event(&e, window_) != 0;
 }
 
 void GamepadModule::on_button_a_press() {
@@ -1127,6 +1165,7 @@ void GamepadModule::on_button_a_press() {
         inject_ui_mouse_down_at_cursor();
         return;
     }
+    if (port_menu_button(SDL_MOUSEBUTTONDOWN)) return;
     inject_touch_down_at_cursor();
 }
 
@@ -1140,6 +1179,7 @@ void GamepadModule::on_button_a_release() {
         return;
     }
 
+    if (port_menu_button(SDL_MOUSEBUTTONUP)) return;
     inject_touch_up_at_cursor();
 
     /* Auto-return to the board only after releasing A, and only when the
@@ -1222,6 +1262,19 @@ int GamepadModule::handle_controller_button(const SDL_Event *e) {
 
     const bool down = e->type == SDL_CONTROLLERBUTTONDOWN;
     const SDL_GameControllerButton button = static_cast<SDL_GameControllerButton>(e->cbutton.button);
+
+    /* Sandbox and Jukebox: every button has its job there. */
+    if (port_panel_open()) {
+        if (dpad_from_button(e->cbutton.button) != DpadDir::None) panel_pointer_ = false;
+        if (button == SDL_CONTROLLER_BUTTON_A && (down ? panel_pointer_ : a_held_)) {
+            if (down) on_button_a_press();
+            else on_button_a_release();
+            return 1;
+        }
+        if (pvz2_sandbox_ui_is_open()) pvz2_sandbox_ui_pad_button(static_cast<int>(button), down ? 1 : 0);
+        else jukebox_screen_pad_button(static_cast<int>(button), down ? 1 : 0);
+        return 1;
+    }
 
     /* Settings screen: the D-pad walks its rows, A clicks, B goes back (see config_screen_pad_button). */
     if (overlay_open() && config_screen_is_open()) {
@@ -1405,6 +1458,7 @@ void GamepadModule::tick_left_stick(float dt_sec) {
     /* Free aim: leave snap/D-pad focus mode so A no longer teleports to board. */
     snap_nav_ = false;
     current_focus_ = -1;
+    panel_pointer_ = port_panel_open();
 
     int ww = 0;
     int wh = 0;
@@ -1563,7 +1617,11 @@ void GamepadModule::tick_right_stick_ui(float dt_sec) {
     /* Stick up (negative Y) → wheel +1 → list scrolls toward top (same as mouse). */
     wheel.wheel.y = (sy < 0.0f) ? 1 : -1;
     wheel.wheel.direction = SDL_MOUSEWHEEL_NORMAL;
-    if (friends_screen_is_open())
+    if (pvz2_sandbox_ui_is_open())
+        pvz2_sandbox_ui_handle_event(&wheel, window_);
+    else if (jukebox_screen_is_open())
+        jukebox_screen_handle_event(&wheel);
+    else if (friends_screen_is_open())
         friends_screen_handle_event(&wheel);
     else if (achievements_screen_is_open())
         achievements_screen_handle_event(&wheel);
@@ -1616,6 +1674,12 @@ void GamepadModule::tick(float dt_sec) {
     }
 
     /* Overlays still need free cursor aim + right-stick list scroll. */
+    const bool panel = port_panel_open();
+    if (panel != panel_was_open_) {
+        panel_was_open_ = panel;
+        panel_pointer_ = false;
+        if (panel) a_held_ = false;
+    }
     if (overlay_open()) {
         tick_rumble();
         tick_left_stick(dt_sec);
@@ -4092,6 +4156,20 @@ void GamepadModule::draw(SDL_Window *window) {
     glViewport(prev_viewport[0], prev_viewport[1], prev_viewport[2], prev_viewport[3]);
 }
 
+bool GamepadModule::draw_prompt(int icon, float cx, float cy, float h) {
+    if (!controller_mode_ || !controller_ready() || !ensure_icon_texture()) return false;
+    GLint prev_tex = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prev_tex);
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, icon_tex_);
+    const float alpha = draw_alpha_;
+    draw_alpha_ = 1.0f; /* the game's own prompts may be fading */
+    draw_icon(icon, cx, cy, h);
+    draw_alpha_ = alpha;
+    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(prev_tex));
+    return true;
+}
+
 void GamepadModule::draw_focus_overlay(float x, float y, float w, float h, float ref_h) {
     if (!ensure_icon_texture()) return;
     const GLboolean was_tex = glIsEnabled(GL_TEXTURE_2D);
@@ -4125,6 +4203,14 @@ void pvz2_gamepad_draw(SDL_Window *window) { g_gamepad.draw(window); }
 void pvz2_gamepad_rumble(float low, float high, unsigned ms) { g_gamepad.request_rumble(low, high, ms); }
 
 void pvz2_gamepad_note_mower_sound(void) { g_mower_sound_ms.store(SDL_GetTicks() | 1u); }
+
+int pvz2_gamepad_draw_prompt(int icon, float cx, float cy, float h) {
+    return g_gamepad.draw_prompt(icon, cx, cy, h) ? 1 : 0;
+}
+
+int pvz2_gamepad_in_use(void) { return g_gamepad.in_use() ? 1 : 0; }
+
+int pvz2_gamepad_pointing(void) { return g_gamepad.pointing() ? 1 : 0; }
 
 void pvz2_gamepad_draw_focus_box(float x, float y, float w, float h, float ref_h) {
     g_gamepad.draw_focus_overlay(x, y, w, h, ref_h);

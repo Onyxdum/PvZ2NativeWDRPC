@@ -1,4 +1,5 @@
 #include <pvz2native/game/sandbox.h>
+#include <pvz2native/jukebox_screen.h>
 
 #include <pvz2native/config.h>
 #include <pvz2native/game/symbols.h>
@@ -28,6 +29,9 @@
 #endif
 
 #include "sandbox_editor_html.h"
+
+#include <pvz2native/gfx/menu_banner.h>
+#include <pvz2native/input/gamepad.h>
 
 #include <algorithm>
 #include <atomic>
@@ -523,6 +527,9 @@ SandboxConfig g_scfg;
 std::string g_ui_status;
 bool g_ui_status_err = false;
 int g_selected_row = 0;
+bool g_pad_on_play = false; /* the controller's box is on Play, below the rows */
+int g_pad_held = -1;        /* D-pad direction being held, and when it repeats */
+Uint32 g_pad_next_ms = 0;
 
 int available_stage_count() {
     return (std::strcmp(sym().version, "6.6.1") == 0) ? kStageCount : (kStageCount - 1);
@@ -2311,6 +2318,8 @@ extern "C" void pvz2_sandbox_ui_open(void) {
     if (pvz2native::g_selected_row >= pvz2native::current_row_count()) {
         pvz2native::g_selected_row = 0;
     }
+    pvz2native::g_pad_on_play = false;
+    pvz2native::g_pad_held = -1;
     pvz2native::g_ui_open.store(true, std::memory_order_release);
 }
 
@@ -2322,6 +2331,52 @@ extern "C" void pvz2_sandbox_ui_close(void) {
 
 extern "C" int pvz2_sandbox_ui_is_open(void) {
     return pvz2native::g_ui_open.load(std::memory_order_acquire) ? 1 : 0;
+}
+
+namespace pvz2native {
+namespace {
+void pad_step(int button) {
+    const int n = current_row_count();
+    if (button == SDL_CONTROLLER_BUTTON_DPAD_UP || button == SDL_CONTROLLER_BUTTON_DPAD_DOWN) {
+        const int at = (g_pad_on_play ? n : g_selected_row) + (button == SDL_CONTROLLER_BUTTON_DPAD_UP ? n : 1);
+        const int to = at % (n + 1);
+        g_pad_on_play = to == n;
+        if (g_pad_on_play) return;
+        g_selected_row = to;
+        scroll_row_into_view(to, SDL_GL_GetCurrentWindow());
+    } else if (!g_pad_on_play && g_selected_row >= 1 && g_selected_row <= 7) {
+        step_row(g_selected_row, button == SDL_CONTROLLER_BUTTON_DPAD_LEFT ? -1 : 1);
+    }
+}
+}  // namespace
+}  // namespace pvz2native
+
+extern "C" void pvz2_sandbox_ui_pad_button(int button, int down) {
+    using namespace pvz2native;
+    if (!pvz2_sandbox_ui_is_open()) return;
+    if (!down) {
+        if (button == g_pad_held) g_pad_held = -1;
+        return;
+    }
+    switch (button) {
+        case SDL_CONTROLLER_BUTTON_DPAD_UP:
+        case SDL_CONTROLLER_BUTTON_DPAD_DOWN:
+        case SDL_CONTROLLER_BUTTON_DPAD_LEFT:
+        case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:
+            g_pad_held = button;
+            g_pad_next_ms = SDL_GetTicks() + 380;
+            pad_step(button);
+            break;
+        case SDL_CONTROLLER_BUTTON_A:
+            if (g_pad_on_play) launch_sandbox_level();
+            else step_row(g_selected_row, 1);
+            break;
+        case SDL_CONTROLLER_BUTTON_Y:
+        case SDL_CONTROLLER_BUTTON_START: launch_sandbox_level(); break;
+        case SDL_CONTROLLER_BUTTON_B:
+        case SDL_CONTROLLER_BUTTON_BACK: pvz2_sandbox_ui_close(); break;
+        default: break;
+    }
 }
 
 extern "C" int pvz2_sandbox_ui_handle_event(const SDL_Event *e, SDL_Window *window) {
@@ -2505,6 +2560,13 @@ extern "C" void pvz2_sandbox_ui_draw(SDL_Window *window) {
     int ww = 0, wh = 0;
     SDL_GL_GetDrawableSize(window, &ww, &wh);
     if (ww <= 0 || wh <= 0) return;
+    if (pvz2native::g_pad_held >= 0 && (Sint32)(SDL_GetTicks() - pvz2native::g_pad_next_ms) >= 0) {
+        pvz2native::g_pad_next_ms = SDL_GetTicks() + 90;
+        /* The lawn mower box would only flicker. */
+        const bool side = pvz2native::g_pad_held == SDL_CONTROLLER_BUTTON_DPAD_LEFT ||
+                          pvz2native::g_pad_held == SDL_CONTROLLER_BUTTON_DPAD_RIGHT;
+        if (!side || pvz2native::g_selected_row != 5) pvz2native::pad_step(pvz2native::g_pad_held);
+    }
 
     GLint prev_program = 0, prev_fbo = 0, prev_viewport[4]{};
     glGetIntegerv(GL_CURRENT_PROGRAM, &prev_program);
@@ -2745,6 +2807,20 @@ extern "C" void pvz2_sandbox_ui_draw(SDL_Window *window) {
 
     glDisable(GL_SCISSOR_TEST);
 
+    /* Controller: the box on the row (or Play) in use, and what the other buttons do. */
+    {
+        constexpr int kB = 1, kY = 3; /* gamepad_icons::Icon */
+        const float in = std::roundf(6.0f * s), icon = 44.0f * s;
+        pvz2_gamepad_draw_prompt(kB, L.btn_close.x + 6.0f * s, L.btn_close.y + L.btn_close.h - 8.0f * s, icon);
+        const int pad = pvz2_gamepad_draw_prompt(kY, L.btn_play.x + L.btn_play.w - 8.0f * s,
+                                                 L.btn_play.y + L.btn_play.h - 10.0f * s, icon);
+        const pvz2native::UIRect r = pvz2native::g_pad_on_play ? L.btn_play : L.row_box[pvz2native::g_selected_row];
+        const bool seen = pvz2native::g_pad_on_play || (r.y >= L.list_clip.y - 2.0f &&
+                                                        r.y + r.h <= L.list_clip.y + L.list_clip.h + 2.0f);
+        if (pad && seen && !pvz2_gamepad_pointing())
+            pvz2_gamepad_draw_focus_box(r.x + in, r.y + in, r.w - 2.0f * in, r.h - 2.0f * in, 1080.0f * s);
+    }
+
     /* Status / error toast centered below the panel if present */
     if (!pvz2native::g_ui_status.empty()) {
         const float mul = 0.68f;
@@ -2774,16 +2850,27 @@ extern "C" void pvz2_sandbox_ui_draw(SDL_Window *window) {
 namespace pvz2native {
 namespace {
 /* Positions measured with the window 900 high; the menu's corner buttons keep their distance to the window's
- * sides and scale with its height. The slot is one button step (153) left of the wrench's. */
+ * sides and scale with its height. Sandbox is one button step (153) left of the wrench;
+ * the Jukebox follows the left corner's buttons: the cloud and, on 6.6.1 only, the news. */
 constexpr float kMenuRef = 900.0f;
-constexpr float kMenuBtnRight = 479.0f, kMenuBtnY = 781.0f, kMenuBtnW = 106.0f, kMenuBtnH = 78.0f;
-SbTex g_menu_btn, g_menu_btn_pressed;
-bool g_menu_btn_down = false, g_menu_btn_over = false;
+constexpr float kMenuBtnY = 781.0f, kMenuBtnW = 106.0f, kMenuBtnH = 78.0f;
+struct MenuBtn {
+    int rc, rc_pressed;
+    SbTex tex, pressed;
+};
+MenuBtn g_menu_btns[] = {{323, 324, {}, {}}, {325, 326, {}, {}}}; /* Sandbox, Jukebox */
+MenuBtn g_settings_btn = {327, 328, {}, {}}; /* over the game's Google Play button, which opens our settings */
+int g_menu_btn_down = -1;
+bool g_menu_btn_over = false;
 float g_menu_btn_vis = 0.0f;
+bool g_menu_drawn = false;    /* inside this game frame */
+bool g_menu_in_frame = false; /* that way has worked since the game started */
+Uint32 g_menu_seen_ms = 0;    /* last time the main menu was the screen in use */
 
-UIRect menu_btn_rect(float w, float h) {
+UIRect menu_btn_rect(int button, float w, float h) {
     const float u = h / kMenuRef;
-    return {w - kMenuBtnRight * u, kMenuBtnY * u, kMenuBtnW * u, kMenuBtnH * u};
+    const float left = std::strcmp(sym().version, "6.6.1") == 0 ? 375.0f : 222.0f;
+    return {button == 0 ? w - 479.0f * u : left * u, kMenuBtnY * u, kMenuBtnW * u, kMenuBtnH * u};
 }
 
 /* How lit the main menu is, 0..1, from the white frames of its PLAY and wrench buttons with their dark outline
@@ -2811,38 +2898,194 @@ float main_menu_light(int ww, int wh) {
     return std::max(frame(c - 103.5f * u, 820.0f, c + 104.0f * u, 820.0f, c - 108.0f * u, 820.0f),
                     frame(w - 225.5f * u, 840.0f, w - 321.0f * u, 800.0f, w - 222.0f * u, 840.0f));
 }
+struct MenuTile {
+    MenuBtn *button;
+    bool pressed;
+    UIRect box;
+};
+
+/* Tiles on the bound target, `w` x `h`, tinted; `flip`: its first row is the top one. Leaves the GL state as it was. */
+void draw_menu_tiles(const MenuTile *tiles, int count, float w, float h, bool flip, float r, float g, float b, float a) {
+    GLint prev_program = 0;
+    glGetIntegerv(GL_CURRENT_PROGRAM, &prev_program);
+    glPushAttrib(GL_ALL_ATTRIB_BITS);
+    glPushClientAttrib(GL_CLIENT_PIXEL_STORE_BIT);
+    glActiveTexture(GL_TEXTURE0);
+    for (int i = 0; i < count; ++i) {
+        MenuBtn &m = *tiles[i].button;
+        if (!m.tex.id) m.tex = load_bmp_rc(m.rc);
+        if (!m.pressed.id) m.pressed = load_bmp_rc(m.rc_pressed);
+    }
+    glUseProgram(0);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_STENCIL_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    glEnable(GL_BLEND);
+    glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    glEnable(GL_TEXTURE_2D);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glLoadIdentity();
+    glOrtho(0, w, flip ? 0 : h, flip ? h : 0, -1, 1);
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+    glLoadIdentity();
+    glMatrixMode(GL_TEXTURE);
+    glPushMatrix();
+    glLoadIdentity();
+
+    /* Pressed like the menu's own buttons: same size and place, the tile's shading turned over. */
+    glColor4f(r, g, b, a);
+    for (int i = 0; i < count; ++i) {
+        if (!tiles[i].button->tex.id || !tiles[i].button->pressed.id) continue;
+        const UIRect box = tiles[i].box;
+        glBindTexture(GL_TEXTURE_2D, (tiles[i].pressed ? tiles[i].button->pressed : tiles[i].button->tex).id);
+        glBegin(GL_QUADS);
+        glTexCoord2f(0, 0); glVertex2f(box.x, box.y);
+        glTexCoord2f(1, 0); glVertex2f(box.x + box.w, box.y);
+        glTexCoord2f(1, 1); glVertex2f(box.x + box.w, box.y + box.h);
+        glTexCoord2f(0, 1); glVertex2f(box.x, box.y + box.h);
+        glEnd();
+    }
+
+    glMatrixMode(GL_TEXTURE);
+    glPopMatrix();
+    glMatrixMode(GL_MODELVIEW);
+    glPopMatrix();
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix();
+    glPopClientAttrib();
+    glPopAttrib();
+    glUseProgram((GLuint)prev_program);
+}
+
+void draw_menu_buttons(float w, float h, bool flip, float r, float g, float b, float a) {
+    MenuTile t[2];
+    for (int i = 0; i < 2; ++i) t[i] = {&g_menu_btns[i], g_menu_btn_down == i && g_menu_btn_over, menu_btn_rect(i, w, h)};
+    draw_menu_tiles(t, 2, w, h, flip, r, g, b, a);
+}
+
+/* A picture the game is painting on the main menu: 4 floats of position in the target's pixels, an RGBA colour
+ * and 2 floats of texture position per corner. */
+struct MenuQuad {
+    float w, h, u;     /* the target, and one unit of the 900 high menu */
+    float cx, cy, qw, qh;
+    float tex_left;    /* 0..1 across the texture */
+    unsigned char rgba[4];
+};
+
+/* Reads a draw about to be made (or just made) and tells whether it is one picture `from_right` units from the right
+ * side, on the row of the menu's corner buttons. */
+bool menu_corner_quad(unsigned mode, int first, int count, float from_right, MenuQuad &q) {
+    if (g_menu_seen_ms == 0 || count != 6 || mode != GL_TRIANGLES) return false;
+    GLint on = 0, type = 0, size = 0, stride = 0, buffer = 0;
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &on);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_TYPE, &type);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_SIZE, &size);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &stride);
+    glGetVertexAttribiv(0, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &buffer);
+    if (!on || type != GL_FLOAT || size != 4 || stride != 32 || buffer != 0) return false;
+    void *at = nullptr;
+    glGetVertexAttribPointerv(0, GL_VERTEX_ATTRIB_ARRAY_POINTER, &at);
+    if (!at) return false;
+    const unsigned char *v = (const unsigned char *)at + (std::size_t)first * (std::size_t)stride;
+    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+    q.tex_left = 1.0f;
+    for (int i = 0; i < count; ++i) {
+        float p[8];
+        std::memcpy(p, v + i * stride, sizeof p);
+        x0 = std::min(x0, p[0]), x1 = std::max(x1, p[0]);
+        y0 = std::min(y0, p[1]), y1 = std::max(y1, p[1]);
+        q.tex_left = std::min(q.tex_left, p[6]);
+    }
+    std::memcpy(q.rgba, v + 16, 4);
+    GLint vp[4] = {};
+    glGetIntegerv(GL_VIEWPORT, vp);
+    q.w = (float)vp[2], q.h = (float)vp[3], q.u = q.h / kMenuRef;
+    q.cx = (x0 + x1) * 0.5f, q.cy = (y0 + y1) * 0.5f, q.qw = x1 - x0, q.qh = y1 - y0;
+    const float u = q.u;
+    return std::fabs(q.cx - (q.w - from_right * u)) <= 14.0f * u && std::fabs(q.cy - 821.0f * u) <= 14.0f * u &&
+           q.qw >= 60.0f * u && q.qw <= 130.0f * u && q.qh >= 60.0f * u && q.qh <= 130.0f * u;
+}
+
+bool menu_atlas_bound() {
+    GLint unit = 0, tex = 0;
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &unit);
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex);
+    glActiveTexture((GLenum)unit);
+    return menu_banner::is_menu_atlas((std::uint32_t)tex);
+}
 }  // namespace
 }  // namespace pvz2native
+
+extern "C" void pvz2_sandbox_menu_frame_begin(void) {
+    using namespace pvz2native;
+    g_menu_drawn = false;
+    if (pvz2_game_on_main_menu()) g_menu_seen_ms = SDL_GetTicks() | 1;
+    /* The menu still fades out for a moment after it stops being the screen in use. */
+    else if (g_menu_seen_ms != 0 && SDL_GetTicks() - g_menu_seen_ms > 2000) g_menu_seen_ms = 0;
+}
+
+/* The menu's target is painted upside down, hence the flip. */
+extern "C" void pvz2_sandbox_menu_after_draw(unsigned mode, int first, int count) {
+    using namespace pvz2native;
+    MenuQuad q;
+    if (g_menu_drawn || !menu_corner_quad(mode, first, count, 273.4f, q) || !menu_atlas_bound()) return;
+    g_menu_drawn = g_menu_in_frame = true;
+    draw_menu_buttons(q.w, q.h, true, q.rgba[0] / 255.0f, q.rgba[1] / 255.0f, q.rgba[2] / 255.0f, q.rgba[3] / 255.0f);
+}
+
+extern "C" int pvz2_sandbox_menu_replace_draw(unsigned mode, int first, int count) {
+    using namespace pvz2native;
+    MenuQuad q;
+    if (!g_menu_drawn || !menu_corner_quad(mode, first, count, 123.0f, q) || menu_atlas_bound()) return 0;
+    /* Its atlas keeps the released picture in the first column and the pressed one in the second. */
+    const MenuTile t = {&g_settings_btn, q.tex_left > 0.2f,
+                        {q.cx - kMenuBtnW * 0.5f * q.u, kMenuBtnY * q.u, kMenuBtnW * q.u, kMenuBtnH * q.u}};
+    draw_menu_tiles(&t, 1, q.w, q.h, true, q.rgba[0] / 255.0f, q.rgba[1] / 255.0f, q.rgba[2] / 255.0f,
+                    q.rgba[3] / 255.0f);
+    return g_settings_btn.tex.id && g_settings_btn.pressed.id ? 1 : 0; /* no picture: the game keeps its own */
+}
 
 extern "C" int pvz2_sandbox_menu_button_event(const SDL_Event *e, SDL_Window *window) {
     using namespace pvz2native;
     if (!e || !window || !pvz2_game_on_main_menu() || g_menu_btn_vis < 0.9f) {
-        g_menu_btn_down = false;
+        g_menu_btn_down = -1;
         return 0;
     }
     int ww = 0, wh = 0;
     SDL_GetWindowSize(window, &ww, &wh);
-    const UIRect r = menu_btn_rect((float)ww, (float)wh);
     const bool left = (e->type == SDL_MOUSEBUTTONDOWN || e->type == SDL_MOUSEBUTTONUP) && e->button.button == SDL_BUTTON_LEFT;
-    auto inside = [&](int x, int y) {
-        return (float)x >= r.x && (float)x <= r.x + r.w && (float)y >= r.y && (float)y <= r.y + r.h;
+    auto button_at = [&](int x, int y) {
+        for (int i = 0; i < 2; ++i) {
+            const UIRect r = menu_btn_rect(i, (float)ww, (float)wh);
+            if ((float)x >= r.x && (float)x <= r.x + r.w && (float)y >= r.y && (float)y <= r.y + r.h) return i;
+        }
+        return -1;
     };
-    const bool in = left && inside(e->button.x, e->button.y);
-    if (left && e->type == SDL_MOUSEBUTTONDOWN && in) {
-        g_menu_btn_down = g_menu_btn_over = true;
+    const int at = left ? button_at(e->button.x, e->button.y) : -1;
+    if (left && e->type == SDL_MOUSEBUTTONDOWN && at >= 0) {
+        g_menu_btn_down = at;
+        g_menu_btn_over = true;
         return 1;
     }
-    if (!g_menu_btn_down) return 0;
+    if (g_menu_btn_down < 0) return 0;
     if (left && e->type == SDL_MOUSEBUTTONUP) {
-        g_menu_btn_down = false;
-        if (in) {
+        const int down = g_menu_btn_down;
+        g_menu_btn_down = -1;
+        if (at == down && down == 0) {
             pvz2_log("[sandbox] opened from the main menu");
             pvz2_sandbox_ui_open();
+        } else if (at == down) {
+            jukebox_screen_request_open();
         }
         return 1;
     }
     if (e->type != SDL_MOUSEMOTION) return 0;
-    g_menu_btn_over = inside(e->motion.x, e->motion.y);
+    g_menu_btn_over = button_at(e->motion.x, e->motion.y) == g_menu_btn_down;
     return 1;
 }
 
@@ -2863,49 +3106,11 @@ extern "C" void pvz2_sandbox_menu_button_draw(SDL_Window *window) {
     glReadBuffer(GL_BACK);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     g_menu_btn_vis = main_menu_light(ww, wh);
-    /* Ours is drawn over the finished frame: under a dialog it would sit on top, so it goes away instead. */
-    if (g_menu_btn_vis >= 0.7f) {
-        if (!g_menu_btn.id) g_menu_btn = load_bmp_rc(323);
-        if (!g_menu_btn_pressed.id) g_menu_btn_pressed = load_bmp_rc(324);
-        glUseProgram(0);
+    /* Only if the wrench's draw is never recognised: over the finished frame they would sit on top of a dialog, so
+     * they go away under one. */
+    if (!g_menu_in_frame && g_menu_btn_vis >= 0.7f) {
         glViewport(0, 0, ww, wh);
-        glDisable(GL_DEPTH_TEST);
-        glDisable(GL_CULL_FACE);
-        glDisable(GL_STENCIL_TEST);
-        glDisable(GL_SCISSOR_TEST);
-        glEnable(GL_BLEND);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        glEnable(GL_TEXTURE_2D);
-        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
-        glMatrixMode(GL_PROJECTION);
-        glPushMatrix();
-        glLoadIdentity();
-        glOrtho(0, (double)ww, (double)wh, 0, -1, 1);
-        glMatrixMode(GL_MODELVIEW);
-        glPushMatrix();
-        glLoadIdentity();
-        glMatrixMode(GL_TEXTURE);
-        glPushMatrix();
-        glLoadIdentity();
-
-        /* Pressed like the menu's own buttons: same size and place, the tile's shading turned over. */
-        const UIRect r = menu_btn_rect((float)ww, (float)wh);
-        const float c = g_menu_btn_vis;
-        glBindTexture(GL_TEXTURE_2D, (g_menu_btn_down && g_menu_btn_over ? g_menu_btn_pressed : g_menu_btn).id);
-        glColor4f(c, c, c, 1.0f);
-        glBegin(GL_QUADS);
-        glTexCoord2f(0, 0); glVertex2f(r.x, r.y);
-        glTexCoord2f(1, 0); glVertex2f(r.x + r.w, r.y);
-        glTexCoord2f(1, 1); glVertex2f(r.x + r.w, r.y + r.h);
-        glTexCoord2f(0, 1); glVertex2f(r.x, r.y + r.h);
-        glEnd();
-
-        glMatrixMode(GL_TEXTURE);
-        glPopMatrix();
-        glMatrixMode(GL_MODELVIEW);
-        glPopMatrix();
-        glMatrixMode(GL_PROJECTION);
-        glPopMatrix();
+        draw_menu_buttons((float)ww, (float)wh, false, g_menu_btn_vis, g_menu_btn_vis, g_menu_btn_vis, 1.0f);
     }
     glPopAttrib();
     glUseProgram(prev_program);

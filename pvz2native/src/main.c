@@ -26,6 +26,7 @@
 #include <pvz2native/achievements.h>
 #include <pvz2native/credits_screen.h>
 #include <pvz2native/friends_screen.h>
+#include <pvz2native/jukebox_screen.h>
 
 extern int pvz2_joust_live_waiting_banner(char *out, int cap);
 extern void pvz2_joust_live_shutdown(void);
@@ -1529,7 +1530,7 @@ void pvz2_host_update_cursor_lock(void) {
         Uint32 flags = SDL_GetWindowFlags(g_window);
         int has_focus = (flags & SDL_WINDOW_INPUT_FOCUS) && !(flags & SDL_WINDOW_MINIMIZED);
         int overlay_open = config_screen_is_open() || achievements_screen_is_open() || credits_screen_is_open() ||
-                           friends_screen_is_open() || pvz2_sandbox_ui_is_open();
+                           friends_screen_is_open() || pvz2_sandbox_ui_is_open() || jukebox_screen_is_open();
         if (has_focus && !overlay_open) {
             should_lock = 1;
         }
@@ -1748,6 +1749,10 @@ static void host_pump(void) {
                 pvz2_sandbox_ui_close();
                 continue;
             }
+            if (jukebox_screen_is_open()) {
+                jukebox_screen_close();
+                continue;
+            }
             if (friends_screen_is_open()) {
                 friends_screen_close();
                 continue;
@@ -1774,6 +1779,8 @@ static void host_pump(void) {
             credits_screen_handle_event(&event);
         } else if (pvz2_sandbox_ui_is_open()) {
             pvz2_sandbox_ui_handle_event(&event, g_window);
+        } else if (jukebox_screen_is_open()) {
+            jukebox_screen_handle_event(&event);
         } else if (friends_screen_is_open()) {
             friends_screen_handle_event(&event);
         } else if (achievements_screen_is_open()) {
@@ -2283,6 +2290,10 @@ int main(int argc, char **argv) {
                         pvz2_sandbox_ui_close();
                         continue;
                     }
+                    if (jukebox_screen_is_open()) {
+                        jukebox_screen_close();
+                        continue;
+                    }
                     if (friends_screen_is_open()) {
                         friends_screen_close();
                         continue;
@@ -2310,6 +2321,8 @@ int main(int argc, char **argv) {
                     credits_screen_handle_event(&event);
                 } else if (pvz2_sandbox_ui_is_open()) {
                     pvz2_sandbox_ui_handle_event(&event, window);
+                } else if (jukebox_screen_is_open()) {
+                    jukebox_screen_handle_event(&event);
                 } else if (friends_screen_is_open()) {
                     friends_screen_handle_event(&event);
                 } else if (achievements_screen_is_open()) {
@@ -2319,7 +2332,7 @@ int main(int argc, char **argv) {
                 } else if (friends_screen_hud_button_event(&event, window)) {
                     /* consumed by the 6.6.1 top-left Friends HUD button */
                 } else if (pvz2_sandbox_menu_button_event(&event, window)) {
-                    /* consumed by the main menu's Sandbox button */
+                    /* consumed by the main menu's Sandbox or Jukebox button */
                 } else if (event.type != SDL_WINDOWEVENT) {
                     handle_sdl_event(&event);
                 }
@@ -2337,7 +2350,7 @@ int main(int argc, char **argv) {
                 pvz2_gamepad_tick(dt);
             }
             if (!config_screen_is_open() && !achievements_screen_is_open() && !credits_screen_is_open() &&
-                !friends_screen_is_open() && !pvz2_sandbox_ui_is_open()) {
+                !friends_screen_is_open() && !pvz2_sandbox_ui_is_open() && !jukebox_screen_is_open()) {
                 process_mouse_wheel_scroll();
                 maybe_force_touch_recovery();
                 sync_text_input();
@@ -2364,6 +2377,7 @@ int main(int argc, char **argv) {
             char live_wait_msg[256] = {0};
             const int live_waiting = pvz2_joust_live_waiting_banner(live_wait_msg, (int)sizeof(live_wait_msg));
             if (!live_waiting) {
+                pvz2_sandbox_menu_frame_begin();
                 if (!pvz2_session_frame(session)) break;
             } else {
                 SDL_Delay(16);
@@ -2378,7 +2392,8 @@ int main(int argc, char **argv) {
             pvz2_gamepad_draw(window);
             /* 6.6.1 top-left HUD Friends button (only visible when WorldMap / PlayModes bar is drawn) */
             if (!config_screen_is_open() && !achievements_screen_is_open() &&
-                !friends_screen_is_open() && !credits_screen_is_open() && !pvz2_sandbox_ui_is_open()) {
+                !friends_screen_is_open() && !credits_screen_is_open() && !pvz2_sandbox_ui_is_open() &&
+                !jukebox_screen_is_open()) {
                 friends_screen_draw_hud_button(window);
                 pvz2_sandbox_menu_button_draw(window);
             }
@@ -2388,6 +2403,8 @@ int main(int argc, char **argv) {
             achievements_draw(window);
             /* Friends list (the world map's envelope button); also starts its status worker */
             friends_screen_draw(window);
+            /* Jukebox: also every frame while closed, for the player behind it */
+            jukebox_screen_draw(window);
             /* Sandbox mode setup overlay */
             if (pvz2_sandbox_ui_is_open()) pvz2_sandbox_ui_draw(window);
             /* Credits roll overlay on top of everything */
@@ -2411,6 +2428,7 @@ int main(int argc, char **argv) {
     pvz2_joust_live_shutdown();
     credits_screen_shutdown();
     friends_screen_shutdown();
+    jukebox_screen_shutdown();
     pvz2_sandbox_ui_shutdown();
     achievements_shutdown();
     /* Cursor / UI audio must go before DestroyWindow + SDL_Quit (X11/Pulse). */

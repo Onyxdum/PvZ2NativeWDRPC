@@ -41,6 +41,17 @@ void pvz2_gamepad_note_mower_sound(void);
 /* Draws PvZ2-styled sculpted gold focus brackets around (x, y, w, h) in the caller's ortho projection. */
 void pvz2_gamepad_draw_focus_box(float x, float y, float w, float h, float ref_h);
 
+/* A button prompt (gamepad_icons::Icon) `h` high around (cx, cy), in the caller's ortho projection. Draws
+ * nothing and returns 0 while the controller is not the device in use. */
+int pvz2_gamepad_draw_prompt(int icon, float cx, float cy, float h);
+
+/* 1 while the left stick is aiming the pointer in the Sandbox or Jukebox panel (A clicks there); the D-pad goes
+ * back to the panel's own selection. */
+int pvz2_gamepad_pointing(void);
+
+/* 1 while the controller is the device in use (not the mouse or the keyboard). */
+int pvz2_gamepad_in_use(void);
+
 #ifdef __cplusplus
 }
 #endif

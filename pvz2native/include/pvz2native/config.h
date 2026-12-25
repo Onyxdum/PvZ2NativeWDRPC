@@ -96,6 +96,7 @@ typedef struct pvz2_config {
 
     /* Silence all game audio while the window is unfocused or minimized. Default off. */
     int mute_in_background;
+    int jukebox_volume; /* 0..100; -1 = not chosen yet */
 
     /* Device/app identity strings returned to the engine (used in saves,
      * receipts, and analytics). package_name must match the .obb configured in
@@ -255,6 +256,9 @@ int pvz2_config_update_discord_enabled(int enabled);
 /* Sets [game] achievement_notifications (the port's own unlock popup) and persists it to config.ini. */
 int pvz2_config_update_achievement_notifications(int enabled);
 
+/* The Jukebox's volume, 0..100: takes effect in memory and is saved to config.ini. */
+int pvz2_config_update_jukebox_volume(int volume);
+
 /* Sets [video] display and persists to config.ini. `index` is clamped to
  * [0, SDL_GetNumVideoDisplays()) by the caller's own check (see
  * pvz2_effective_display); an out-of-range value here is still stored as-is so
@@ -311,6 +315,9 @@ void pvz2_config_set_mute_in_background(int mute);
 /* Window focus notification for background audio muting. Defined in audio_output.cpp. */
 void pvz2_audio_set_window_focused(int focused);
 int pvz2_audio_is_bg_muted(void);
+/* The Jukebox is playing: the game's own sound fades out (1) or back in (0). Any thread. */
+void pvz2_audio_silence_game(int silent);
+int pvz2_audio_is_game_silenced(void);
 
 /* Updates [paths] so/obb, [game] package_name, and [game] product_version_string in memory and persists to config.ini. */
 void pvz2_config_set_paths_and_package(const char *so_path, const char *obb_path, const char *package_name, const char *version_str);
