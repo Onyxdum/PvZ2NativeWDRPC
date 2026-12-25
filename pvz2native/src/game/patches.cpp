@@ -271,6 +271,11 @@ bool icontains(const std::string &hay, const char *needle) {
 
 std::atomic<bool> g_level_has_conveyor{false};
 std::atomic<bool> g_level_last_stand{false};
+std::atomic<int> g_level_minigame_kind{PVZ2_MINIGAME_NONE};
+std::atomic<bool> g_level_has_seed_bank{false};
+std::atomic<bool> g_level_has_railcarts{false};
+/* When each row's lawn mower was last seen standing ready (SDL ticks, 0 = never). */
+std::atomic<std::uint32_t> g_mower_seen_ms[5] = {};
 /* The level being played is a Battlez one: matches are played as the game made them, whatever difficulty
  * is chosen (both players must face the same level). */
 std::atomic<bool> g_level_is_joust{false};
@@ -909,6 +914,23 @@ void game_apply_late_patches(pvz2_elf_image_t *img) {
         }, "spawn lawn mower suppression");
     }
 
+    /* Which rows have a lawn mower ready: the controller's box only goes onto those. */
+    if (sym().patch.lawn_mower_update_fn != 0) {
+        constexpr std::uint32_t kMowerUpdatePush = 0xe92d4ff0u; /* push {r4-r11, lr} */
+        install_svc_at(img, sym().patch.lawn_mower_update_fn, kMowerUpdatePush, "lawn_mower.update",
+                       [](GuestCall &call) {
+            const std::uint32_t mower = call.regs[0];
+            if (call.in_bounds(mower + sym().patch.lawn_mower_row_at, 8)) {
+                const std::uint32_t row = call.read32(mower + sym().patch.lawn_mower_row_at);
+                const std::uint32_t state = call.read32(mower + sym().patch.lawn_mower_state_at);
+                if (row < 5) g_mower_seen_ms[row].store(state == 1 || state == 2 ? SDL_GetTicks() | 1u : 0u);
+            }
+            emulate_push_word(call, kMowerUpdatePush, call.lr());
+            call.no_return();
+            call.regs[15] = call.img->so_base + sym().patch.lawn_mower_update_fn + 4u;
+        }, "lawn mowers ready per row");
+    }
+
     /* Hard++ and Point Zero change the level files themselves (see level_mods.h): the engine hands each RTON
      * file to its reader as one buffer, and when that file is a level the reader gets a modified copy
      * instead. The copy is never freed -- the reader keeps pointing into it while the level is built, and a
@@ -952,6 +974,19 @@ void game_apply_late_patches(pvz2_elf_image_t *img) {
                 static const char kLastStand[] = "LastStandMinigameProperties";
                 g_level_last_stand.store(std::search(bytes, bytes + size, kLastStand,
                                                      kLastStand + sizeof(kLastStand) - 1) != bytes + size);
+                const auto has = [&](const char *text) {
+                    return std::search(bytes, bytes + size, text, text + std::strlen(text)) != bytes + size;
+                };
+                g_level_minigame_kind.store(has("BeghouledPresetProperties")    ? PVZ2_MINIGAME_BEGHOULED
+                                            : has("VaseBreakerPresetProperties") ||
+                                                    has("VaseBreakerEndlessProperties")
+                                                ? PVZ2_MINIGAME_VASEBREAKER
+                                            : has("CamelMinigameProperties")  ? PVZ2_MINIGAME_CAMELS
+                                            : has("CannonMinigameProperties") ? PVZ2_MINIGAME_CANNONS
+                                                                              : PVZ2_MINIGAME_NONE);
+                g_level_has_seed_bank.store(has("SeedBank"));
+                g_level_has_railcarts.store(has("RailcartProperties"));
+                for (auto &seen : g_mower_seen_ms) seen.store(0);
                 static const char *const kMinigameClasses[] = {
                     "CannonMinigameProperties", "CamelMinigameProperties", "CowboyMinigameProperties",
                     "BowlingMinigameProperties", "BeghouledPresetProperties", "BeghouledArcadeModuleProperties",
@@ -2706,6 +2741,22 @@ void game_install_engine_clock(pvz2_elf_image_t *img) {
 
 extern "C" int pvz2_game_level_has_conveyor(void) {
     return pvz2native::g_level_has_conveyor.load() ? 1 : 0;
+}
+
+extern "C" int pvz2_game_level_minigame(void) { return pvz2native::g_level_minigame_kind.load(); }
+
+extern "C" int pvz2_game_level_has_seed_bank(void) { return pvz2native::g_level_has_seed_bank.load() ? 1 : 0; }
+
+extern "C" int pvz2_game_level_has_railcarts(void) { return pvz2native::g_level_has_railcarts.load() ? 1 : 0; }
+
+extern "C" int pvz2_game_mower_in_row(int row) {
+    /* The mowers do not update while the game is paused: they count as they were until a moment after it. */
+    static std::atomic<std::uint32_t> paused_ms{0};
+    const std::uint32_t now = SDL_GetTicks();
+    if (pvz2_game_is_paused()) paused_ms.store(now);
+    if (row < 1 || row > 5) return 0;
+    const std::uint32_t seen = pvz2native::g_mower_seen_ms[row - 1].load();
+    return seen != 0 && (now - seen < 1000u || now - paused_ms.load() < 1000u) ? 1 : 0;
 }
 
 extern "C" int pvz2_game_level_last_stand(void) {

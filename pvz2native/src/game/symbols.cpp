@@ -240,6 +240,8 @@ const GameSymbols kVersions[] = {
             .zomboss_node_init_reveal = { 0x8b3120, 0x8b31cc }, /* SetupZombossNodeState: ldr r1,[r0,#0x88] -> #0x8c */
             .unlock_seq_child_check   = 0x8c62a4, /* ActionUnlockNodesSequence: cmp r7,#1 before SetLocked */
             .touch_dispatch_blx       = 0x33cc0c, /* TouchManager::DispatchTouch: blx r2 */
+            .lawn_mower_update_fn = 0x400080,
+            .lawn_mower_row_at = 0x60, .lawn_mower_state_at = 0x64,
         },
         /* probe: the frame-gate field offsets are 9.6.1's; reading a 4.5.2 driver
          * at them printed plausible garbage, which is worse than printing
@@ -354,6 +356,8 @@ const GameSymbols kVersions[] = {
             .text_translate_fn   = 0xbab1fc,
             .text_translate_push = 0xe92d4830, /* push {r4, r5, fp, lr} */
             .touch_dispatch_blx  = 0x5fbffc, /* TouchManager::DispatchTouch: blx r2 */
+            .lawn_mower_update_fn = 0x6de7ac,
+            .lawn_mower_row_at = 0x70, .lawn_mower_state_at = 0x74,
         },
         .fingerprint_draw_frame    = 0xE79F0000E59F0004ull, /* LDR R0,[PC,#4]; LDR R0,[PC,R0]     */
         .fingerprint_game_app_init = 0xE28DB01CE92D4FF0ull, /* PUSH {R4-R11,LR}; ADD R11,SP,#0x1C */

@@ -227,6 +227,16 @@ private:
     void queue_tap(float delay_sec, float nx, float ny);
     void queue_tap_bind(float delay_sec, const char *name);
     void sweep_tile_for_pickups();
+    /* Minigames (see the comment above bank_shown). */
+    bool bank_shown() const;
+    bool swap_mode() const;
+    bool bare_board() const;
+    int max_grid_col() const;
+    int min_grid_col(int row);
+    void drop_pending_taps();
+    void queue_tile_drag(int row, int col, DpadDir dir);
+    void tick_cart_finger(float dt_sec);
+    void buy_upgrade();
     void note_controller_used();
     bool ensure_icon_texture();
     bool port_menu_button(Uint32 type);
@@ -239,6 +249,7 @@ private:
     void draw_corner_box(float x, float y, float w, float h, int style, float pulse, float H) const;
     void draw_seed_frame(float x, float y, float w, float h, float pulse, float H) const;
     void draw_arrow(int icon, float tip_x, float tip_y, float sz, bool left) const;
+    void draw_dir_arrow(DpadDir dir, float cx, float cy, float sz) const;
     void rumble_now(float low, float high, unsigned ms);
     void start_drag_gesture(int dir_x, int dir_y);
     void process_drag_gesture();
@@ -263,6 +274,7 @@ private:
     int cursor_x_ = 0;
     int cursor_y_ = 0;
     bool a_held_ = false;
+    bool a_touch_down_ = false; /* ...and that press put a finger on the game */
     bool a_held_was_snap_ = false;
     MenuId active_menu_ = MenuId::Board;
     int current_focus_ = -1; /* index into focus_points_; source of truth for D-pad */
@@ -299,6 +311,12 @@ private:
     bool mower_held_ = false; /* A is holding a finger on a lawn mower (launch = press and hold) */
     float mower_hold_x_ = 0.0f, mower_hold_y_ = 0.0f;
     Uint32 mower_hold_ms_ = 0;
+    bool swap_grab_ = false;      /* Beghouled: A holds the box's plant, the next direction swaps it */
+    bool tile_power_ = false;     /* Beghouled: the shovel power-up waits for A on a tile */
+    bool cart_rt_ = false;        /* RT is down on a minecart: a direction drags it, letting go aims as usual */
+    bool cart_moved_ = false;
+    bool cart_finger_ = false;    /* the finger that drags the cart is down, at cart_x_ / cart_y_ */
+    float cart_x_ = 0.0f, cart_y_ = 0.0f;
 public:
     /* Whether the player owns the store's mower upgrade, learnt from the game (see mower_column_allowed). */
     int mower_owned_ = -2; /* -2 not loaded yet, -1 unknown, 0 no, 1 yes */
@@ -322,6 +340,8 @@ private:
         bool pickup = false;
     };
     std::vector<PendingTap> pending_taps_;
+    bool tap_finger_down_ = false; /* the queue has put a finger down and not lifted it yet */
+    int tap_finger_x_ = 0, tap_finger_y_ = 0;
 
     /* Seed chooser: column 0 is the seed bank on the left, columns 1..5 the cards; rows are screen rows
      * (the card list scrolls under the box when it goes past the top or bottom). */
@@ -1167,20 +1187,23 @@ void GamepadModule::on_button_a_press() {
     }
     if (port_menu_button(SDL_MOUSEBUTTONDOWN)) return;
     inject_touch_down_at_cursor();
+    a_touch_down_ = true;
 }
 
 void GamepadModule::on_button_a_release() {
     if (!a_held_) return;
     a_held_ = false;
-
-    if (overlay_open()) {
+    if (a_touch_down_) {
+        a_touch_down_ = false;
+        inject_touch_up_at_cursor();
+    } else if (overlay_open()) {
         inject_ui_mouse_up_at_cursor();
         a_held_was_snap_ = false;
         return;
+    } else {
+        port_menu_button(SDL_MOUSEBUTTONUP);
+        return;
     }
-
-    if (port_menu_button(SDL_MOUSEBUTTONUP)) return;
-    inject_touch_up_at_cursor();
 
     /* Auto-return to the board only after releasing A, and only when the
      * press started from a fixed D-pad / L-R focus (not free analog aim). */
@@ -1263,6 +1286,13 @@ int GamepadModule::handle_controller_button(const SDL_Event *e) {
     const bool down = e->type == SDL_CONTROLLERBUTTONDOWN;
     const SDL_GameControllerButton button = static_cast<SDL_GameControllerButton>(e->cbutton.button);
 
+    /* Letting go of A ends what its press began, whatever is on screen by now: a level that starts in between must
+     * not find a finger still down (it would ignore every drag as a second finger's). */
+    if (!down && button == SDL_CONTROLLER_BUTTON_A && a_held_) {
+        on_button_a_release();
+        return 1;
+    }
+
     /* Sandbox and Jukebox: every button has its job there. */
     if (port_panel_open()) {
         if (dpad_from_button(e->cbutton.button) != DpadDir::None) panel_pointer_ = false;
@@ -1310,7 +1340,7 @@ int GamepadModule::handle_controller_button(const SDL_Event *e) {
     }
 
     /* R3 switches lawn mode on and off while in a level (unless [gamepad_binds] gives it another job). */
-    if (button == SDL_CONTROLLER_BUTTON_RIGHTSTICK && pvz2_game_is_in_level() &&
+    if (button == SDL_CONTROLLER_BUTTON_RIGHTSTICK && pvz2_game_board_playable() &&
         bound_action(SDL_CONTROLLER_BUTTON_RIGHTSTICK).empty()) {
         if (down) {
             grid_enabled_ = !grid_enabled_;
@@ -1673,6 +1703,8 @@ void GamepadModule::tick(float dt_sec) {
             note_controller_used();
     }
 
+    pvz2_game_mower_in_row(0); /* notes the time the game spends paused */
+
     /* Overlays still need free cursor aim + right-stick list scroll. */
     const bool panel = port_panel_open();
     if (panel != panel_was_open_) {
@@ -1694,7 +1726,7 @@ void GamepadModule::tick(float dt_sec) {
     /* A running power-up: the free cursor aims it until its time is up or B is pressed. */
     if (power_active_) {
         power_timer_ += dt_sec;
-        if (power_timer_ > 10.0f || !pvz2_game_is_in_level() || !controller_mode_) {
+        if (power_timer_ > 10.0f || !pvz2_game_board_playable() || !controller_mode_) {
             if (a_held_) on_button_a_release();
             power_active_ = false;
         }
@@ -1721,7 +1753,7 @@ void GamepadModule::tick(float dt_sec) {
             /* A level only counts once it is being played (after the camera pan), so the box shows at
              * once, "Ready, set, plant" included; the chooser waits a moment for its panel to settle. */
             intro_wait_ = gm == 2 ? kChooserSettleSec : 0.0f;
-            pending_taps_.clear();
+            drop_pending_taps();
         }
         if (intro_wait_ > 0.0f) intro_wait_ -= dt_sec;
     }
@@ -1775,12 +1807,10 @@ void GamepadModule::tick(float dt_sec) {
     if (!pvz2_game_in_seed_chooser()) chooser_was_active_ = false;
     if (grid_was_active_) {
         grid_was_active_ = false;
-        pending_taps_.clear();
+        drop_pending_taps(); /* lifts the finger on a mower or a minecart too */
         aiming_ = false;
-        if (mower_held_) { /* never leave a finger down on a mower */
-            queue_touch(0.0f, PVZ2_TOUCH_UP, mower_hold_x_, mower_hold_y_);
-            mower_held_ = false;
-        }
+        cart_finger_ = cart_rt_ = false;
+        mower_held_ = false;
     }
 
     tick_left_stick(dt_sec);
@@ -1818,6 +1848,7 @@ static const float kPacketW = 0.150f, kPacketH = 0.0926f;
 static const float kBankY0 = 0.162f, kBankStep = 0.0983f;        /* regular bank: 8 slots */
 /* conveyor belt: packets stack from the top, 105 px apart at 1080 (first centred at 55 px) */
 static const float kConveyorY0 = 0.0509f, kConveyorStep = 0.0972f;
+static const int kCannonCol = 2; /* Cannons Away: the column the coconut cannons stand in */
 static const int kBankSlots = 8, kConveyorSlots = 10;
 
 /* Lawn on a 16:9 screen (fractions of width / height). */
@@ -1873,7 +1904,7 @@ static const float kUpgradeX = 0.5713f, kUpgradeY = 0.3824f;
 static const float kUpgradeCoin661X = 0.6190f, kUpgradeGem661X = 0.8611f;
 
 bool GamepadModule::level_active() const {
-    return grid_enabled_ && controller_mode_ && controller_ready() && !overlay_open() && pvz2_game_is_in_level() &&
+    return grid_enabled_ && controller_mode_ && controller_ready() && !overlay_open() && pvz2_game_board_playable() &&
            !pvz2_game_is_paused() && grid_rows_ > 0 && grid_cols_ > 0 && !dialog_up_ && !pause_up_ && !modal_up_ &&
            !power_active_;
 }
@@ -1887,14 +1918,14 @@ bool GamepadModule::chooser_active() const {
 /* A dialog (level objectives...) over the chooser or a level: the box hides and A presses "Continue". */
 bool GamepadModule::dialog_active() const {
     return grid_enabled_ && controller_mode_ && controller_ready() && !overlay_open() && dialog_up_ && !pause_up_ &&
-           (pvz2_game_in_seed_chooser() || pvz2_game_is_in_level());
+           (pvz2_game_in_level_intro() || pvz2_game_board_playable());
 }
 
 /* The pause menu over a level or the chooser: the lawn overlay hides, the D-pad / left stick walks the three
  * buttons, A presses the framed one, B and Start resume. */
 bool GamepadModule::pause_menu_active() const {
     return grid_enabled_ && controller_mode_ && controller_ready() && !overlay_open() && pause_up_ && !modal_up_ &&
-           (pvz2_game_in_seed_chooser() || pvz2_game_is_in_level() || pvz2_game_is_paused());
+           (pvz2_game_in_seed_chooser() || pvz2_game_board_playable() || pvz2_game_is_paused());
 }
 
 void GamepadModule::pause_button_center(int i, float *nx, float *ny) const {
@@ -1934,7 +1965,7 @@ bool GamepadModule::modal_active() const {
 void GamepadModule::probe_modal(SDL_Window *window) {
     /* Only in levels (the seed chooser and the pause menu's "are you sure?" windows): everywhere else the
      * menus keep the free cursor and their mapped buttons. */
-    const bool on_board = pvz2_game_is_in_level() || pvz2_game_in_seed_chooser() || pvz2_game_is_paused();
+    const bool on_board = pvz2_game_board_playable() || pvz2_game_in_seed_chooser() || pvz2_game_is_paused();
     if (!window || !controller_ready() || !controller_mode_ || overlay_open() || !on_board) {
         modal_up_ = false;
         modal_targets_.clear();
@@ -2089,7 +2120,7 @@ void GamepadModule::probe_modal(SDL_Window *window) {
     /* A window is up when its close X is there, or when the flat brown panel fills the middle. */
     /* In a level or the seed chooser (a "are you sure?" over the pause menu) the lawn behind can be brown
      * too: there the panel has to fill much of the middle, and the window needs a button. */
-    const bool board = pvz2_game_is_in_level() || pvz2_game_in_seed_chooser() || pvz2_game_is_paused();
+    const bool board = pvz2_game_board_playable() || pvz2_game_in_seed_chooser() || pvz2_game_is_paused();
     /* Over the lawn a window only ever comes from the pause menu: one is only looked for right after the
      * pause menu was up (or while one already is), so nothing on the lawn is taken for a window. */
     const bool from_pause = pvz2_game_is_paused() || pause_up_ || (was && modal_board_) ||
@@ -2285,7 +2316,7 @@ bool GamepadModule::map_active() const {
 
 int GamepadModule::game_mode() const {
     if (pvz2_game_in_seed_chooser() && chooser_panel_) return 2;
-    if (pvz2_game_is_in_level() && !pvz2_game_is_paused()) return 1;
+    if (pvz2_game_board_playable() && !pvz2_game_is_paused()) return 1;
     return 0;
 }
 
@@ -2310,7 +2341,7 @@ bool GamepadModule::grid_ready() const {
 void GamepadModule::probe_screen(SDL_Window *window) {
     if (!window || !controller_ready()) return;
     const bool chooser = pvz2_game_in_seed_chooser() != 0;
-    const bool level = pvz2_game_is_in_level() != 0;
+    const bool level = pvz2_game_board_playable() != 0;
     const bool map = pvz2_game_on_world_map() != 0;
     const bool paused = pvz2_game_is_paused() != 0;
     if (pvz2_game_in_zen_garden()) {
@@ -2399,7 +2430,8 @@ void GamepadModule::probe_screen(SDL_Window *window) {
     }
     zen_loaded_ = false; /* read again on the next visit, after its loading screen */
     zen_bee_ = false;
-    if (!chooser && !level && !map && !paused) {
+    const bool intro = pvz2_game_in_level_intro() != 0; /* the objectives box of the levels without a chooser */
+    if (!chooser && !level && !intro && !map && !paused) {
         chooser_panel_ = false;
         dialog_up_ = false;
         pause_up_ = false;
@@ -2727,7 +2759,9 @@ float GamepadModule::aspect() const {
 }
 
 int GamepadModule::bank_slots() const {
-    return pvz2_game_level_has_conveyor() && !chooser_active() ? kConveyorSlots : kBankSlots;
+    if (chooser_active()) return kBankSlots;
+    if (pvz2_game_level_minigame() == PVZ2_MINIGAME_VASEBREAKER) return 1; /* the endless one's cherry bomb */
+    return pvz2_game_level_has_conveyor() ? kConveyorSlots : kBankSlots;
 }
 
 void GamepadModule::bank_slot_center(int slot, bool conveyor, float *nx, float *ny) const {
@@ -2745,10 +2779,16 @@ void GamepadModule::grid_cell_norm(float *nx, float *ny) const {
     if (!use_43_) {
         *nx = kLawnX0 + kLawnStepX * static_cast<float>(grid_col_ - 1);
         *ny = kLawnY0 + kLawnStepY * static_cast<float>(grid_row_ - 1);
-        return;
+    } else {
+        *nx = grid_ax_ + grid_bx_ * static_cast<float>(grid_col_);
+        *ny = grid_ay_ + grid_by_ * static_cast<float>(grid_row_);
     }
-    *nx = grid_ax_ + grid_bx_ * static_cast<float>(grid_col_);
-    *ny = grid_ay_ + grid_by_ * static_cast<float>(grid_row_);
+    if (pvz2_game_level_minigame() == PVZ2_MINIGAME_CAMELS) {
+        /* Mummy Memory: the zombies hold their tablets above the tile they walk on. */
+        float tw = 0.0f, th = 0.0f;
+        grid_tile_size_norm(&tw, &th);
+        *ny -= 0.35f * th;
+    }
 }
 
 void GamepadModule::grid_tile_size_norm(float *tw, float *th) const {
@@ -2836,14 +2876,112 @@ void GamepadModule::tick_pending_taps(float dt_sec) {
             }
         } else {
             pvz2_input_push_touch(t.type, tx, ty);
+            tap_finger_down_ = t.type != PVZ2_TOUCH_UP;
+            tap_finger_x_ = tx;
+            tap_finger_y_ = ty;
         }
     }
+}
+
+/* Forgets what is queued. A finger already down is lifted: left there, the game would take every later drag for a
+ * second finger and ignore it. */
+void GamepadModule::drop_pending_taps() {
+    pending_taps_.clear();
+    if (tap_finger_down_) pvz2_input_push_touch(PVZ2_TOUCH_UP, tap_finger_x_, tap_finger_y_);
+    tap_finger_down_ = false;
+}
+
+/* Minigames. The box, D-pad and A (tap the tile) serve them all; what changes is told by the level's modules:
+ *  - Beghouled: plants change places instead of being planted. A takes the box's plant and the next direction
+ *    swaps it (a finger's drag to the next tile); B or A again lets go. LB / RB pick an upgrade from the bank and
+ *    the shovel's button buys it, there being nothing to feed. Its own shovel (a power-up) digs on the next A.
+ *  - Vasebreaker, Mummy Memory and Cannons Away have no seed bank, so none is framed and A only taps (the endless
+ *    Vasebreaker has one packet, which LB / RB take for the next A).
+ *  - Minecarts (Wild West): holding RT on one, a direction drags it. */
+bool GamepadModule::bank_shown() const {
+    const int kind = pvz2_game_level_minigame();
+    return pvz2_game_is_in_level() && !pvz2_game_is_paused() && pvz2_game_level_has_seed_bank() &&
+           kind != PVZ2_MINIGAME_CAMELS && kind != PVZ2_MINIGAME_CANNONS;
+}
+
+bool GamepadModule::swap_mode() const { return pvz2_game_level_minigame() == PVZ2_MINIGAME_BEGHOULED; }
+
+/* Only the lawn and the top right buttons on screen: no shovel, plant food or power-ups. So are the minigames'
+ * tutorials, whatever comes after. */
+bool GamepadModule::bare_board() const {
+    const int kind = pvz2_game_level_minigame();
+    return kind == PVZ2_MINIGAME_CAMELS || kind == PVZ2_MINIGAME_CANNONS || !pvz2_game_is_in_level();
+}
+
+/* Beghouled is played on the first eight columns. */
+int GamepadModule::max_grid_col() const { return swap_mode() ? std::min(8, grid_cols_) : grid_cols_; }
+
+/* The first column the box may go to in a row: 0, the lawn mowers' (left of the first tile, where holding A
+ * launches the mower), only while that row has one ready and for players who own the store's mower upgrade
+ * ([gamepad] manual_mowers = 1). Not while a plant or a power-up is being aimed. */
+int GamepadModule::min_grid_col(int row) {
+    if (aiming_ || power_active_ || swap_grab_ || tile_power_) return 1;
+    return pvz2_game_mower_in_row(row) && mower_column_allowed() ? 0 : 1;
+}
+
+/* A finger dragged from a tile to the next one. */
+void GamepadModule::queue_tile_drag(int row, int col, DpadDir dir) {
+    const int r = grid_row_, c = grid_col_;
+    float x = 0.0f, y = 0.0f, tw = 0.0f, th = 0.0f;
+    grid_row_ = row;
+    grid_col_ = col;
+    grid_cell_norm(&x, &y);
+    grid_row_ = r;
+    grid_col_ = c;
+    grid_tile_size_norm(&tw, &th);
+    const float dx = dir == DpadDir::Left ? -tw : dir == DpadDir::Right ? tw : 0.0f;
+    const float dy = dir == DpadDir::Up ? -th : dir == DpadDir::Down ? th : 0.0f;
+    const int kSteps = 5;
+    const float kStepSec = 0.02f;
+    queue_touch(0.0f, PVZ2_TOUCH_DOWN, x, y);
+    for (int i = 1; i <= kSteps; ++i) {
+        const float t = static_cast<float>(i) / kSteps;
+        queue_touch(kStepSec * i, PVZ2_TOUCH_MOVE, x + dx * t, y + dy * t);
+    }
+    queue_touch(kStepSec * (kSteps + 1), PVZ2_TOUCH_UP, x + dx, y + dy);
+}
+
+/* The finger on a minecart glides after the box (12 tiles a second) and is lifted once RT is let go and it has
+ * got there. */
+void GamepadModule::tick_cart_finger(float dt_sec) {
+    if (!cart_finger_) return;
+    float x = 0.0f, y = 0.0f, tw = 0.0f, th = 0.0f;
+    grid_cell_norm(&x, &y);
+    grid_tile_size_norm(&tw, &th);
+    const float mx = 12.0f * tw * dt_sec, my = 12.0f * th * dt_sec;
+    const float nx = cart_x_ + std::max(-mx, std::min(mx, x - cart_x_));
+    const float ny = cart_y_ + std::max(-my, std::min(my, y - cart_y_));
+    if (nx != cart_x_ || ny != cart_y_) {
+        cart_x_ = nx;
+        cart_y_ = ny;
+        queue_touch(0.0f, PVZ2_TOUCH_MOVE, nx, ny);
+    } else if (!cart_rt_) {
+        queue_touch(0.0f, PVZ2_TOUCH_UP, nx, ny);
+        cart_finger_ = false;
+    }
+}
+
+/* Beghouled: buys the upgrade framed in the seed bank. */
+void GamepadModule::buy_upgrade() {
+    if (seed_slot_ <= 0 || !bank_shown()) return;
+    float px = 0.0f, py = 0.0f;
+    bank_slot_center(seed_slot_, false, &px, &py);
+    swap_grab_ = false;
+    queue_tap(0.0f, px, py);
+    rumble_now(0.25f, 0.25f, 90);
 }
 
 /* Taps the tile under the box at its centre and four points around it: a sun or coin lying anywhere
  * on the tile is picked up, and a tap on bare lawn or on a plant does nothing when no packet, shovel
  * or plant food is armed (and none is: those are only armed for the instant of an A / X / Y press). */
 void GamepadModule::sweep_tile_for_pickups() {
+    /* Nothing to pick up in Mummy Memory, Cannons Away and the tutorials, where a tap plays. */
+    if (bare_board()) return;
     float cx = 0.0f, cy = 0.0f, tw = 0.0f, th = 0.0f;
     grid_cell_norm(&cx, &cy);
     grid_tile_size_norm(&tw, &th);
@@ -2860,15 +2998,40 @@ void GamepadModule::grid_move(DpadDir dir) {
         case DpadDir::Right: ++c; break;
         default: return;
     }
-    /* Column 0 is the lawn mowers' (left of the first tile), only for players who own the store's mower
-     * upgrade ([gamepad] manual_mowers = 1): holding A there launches the row's mower. Not while a plant or a
-     * power-up is being aimed. */
-    const int min_col = (aiming_ || power_active_ || !mower_column_allowed()) ? 1 : 0;
-    if (r < 1 || r > grid_rows_ || c < min_col || c > grid_cols_) return;
+    if (pvz2_game_level_minigame() == PVZ2_MINIGAME_CANNONS) c = grid_col_; /* only the cannons, see tick_grid */
+    /* Beghouled: with a plant held, the direction swaps it with its neighbour and the box goes along. */
+    if (swap_grab_) {
+        if (r < 1 || r > grid_rows_ || c < 1 || c > max_grid_col()) return;
+        queue_tile_drag(grid_row_, grid_col_, dir);
+        swap_grab_ = false;
+        grid_row_ = r;
+        grid_col_ = c;
+        rumble_now(0.25f, 0.20f, 70);
+        return;
+    }
+    /* RT held on a minecart: the direction drags it along its rails. */
+    if (cart_rt_) {
+        if (r < 1 || r > grid_rows_ || c < 1 || c > max_grid_col()) return;
+        if (!cart_finger_) {
+            grid_cell_norm(&cart_x_, &cart_y_);
+            queue_touch(0.0f, PVZ2_TOUCH_DOWN, cart_x_, cart_y_);
+            cart_finger_ = true;
+        }
+        cart_moved_ = true; /* the finger follows the box, see tick_cart_finger */
+        grid_row_ = r;
+        grid_col_ = c;
+        rumble_now(0.20f, 0.15f, 60);
+        return;
+    }
+    if (cart_finger_) return; /* RT just let go: the box waits for the cart */
+    if (r < 1 || r > grid_rows_ || c > max_grid_col()) return;
+    /* Up or down along the mowers to a row without one: back onto the lawn. */
+    if (c == 0 && grid_col_ == 0 && min_grid_col(r) == 1) c = 1;
+    if (c < min_grid_col(r)) return;
     grid_row_ = r;
     grid_col_ = c;
     sweep_timer_ = 0.0f;
-    if (!aiming_ && !power_active_) sweep_tile_for_pickups();
+    if (!aiming_ && !power_active_ && !tile_power_) sweep_tile_for_pickups();
 }
 
 void GamepadModule::chooser_move(DpadDir dir) {
@@ -2955,7 +3118,7 @@ int GamepadModule::handle_grid_button(SDL_GameControllerButton button, bool down
     if (chooser_active()) return handle_chooser_button(button, down);
     float cx = 0.0f, cy = 0.0f;
     grid_cell_norm(&cx, &cy);
-    const bool packets = pvz2_game_has_seed_packets() != 0;
+    const bool packets = bank_shown();
     const bool conveyor = pvz2_game_level_has_conveyor() != 0;
     /* B, X, Y, L3 and R3 do what Settings -> Controller assigns them, on the box's tile; unassigned ones
      * keep their lawn-mode job below. */
@@ -2983,7 +3146,7 @@ int GamepadModule::handle_grid_button(SDL_GameControllerButton button, bool down
             return 1;
         case SDL_CONTROLLER_BUTTON_BACK:
             /* Back: pick a power-up (each press moves to the next one); A uses it. */
-            if (down) {
+            if (down && !bare_board()) {
                 power_sel_ = power_sel_ % 3 + 1;
                 rumble_now(0.0f, 0.12f, 30);
             }
@@ -3005,9 +3168,16 @@ int GamepadModule::handle_grid_button(SDL_GameControllerButton button, bool down
                 rumble_now(0.30f, 0.20f, 120);
                 return 1;
             }
-            if (down) {
+            if (down && !cart_finger_) {
                 if (power_sel_ > 0) {
                     activate_power(power_sel_);
+                } else if (tile_power_) {
+                    queue_tap(0.0f, cx, cy);
+                    tile_power_ = false;
+                    rumble_now(0.35f, 0.30f, 80);
+                } else if (swap_mode()) {
+                    swap_grab_ = !swap_grab_;
+                    rumble_now(0.10f, 0.15f, 40);
                 } else if (power_active_) {
                     /* A power-up is running: A uses it on whatever is on the box's tile. */
                     queue_tap(0.0f, cx, cy);
@@ -3024,6 +3194,7 @@ int GamepadModule::handle_grid_button(SDL_GameControllerButton button, bool down
                     queue_tap(0.0f, px, py);
                     queue_tap(kTapGapSec, cx, cy);
                     rumble_now(0.25f, 0.20f, 70);
+                    if (pvz2_game_level_minigame() == PVZ2_MINIGAME_VASEBREAKER) seed_slot_ = 0;
                 } else {
                     queue_tap(0.0f, cx, cy); /* no packet chosen: just tap the tile */
                     rumble_now(0.15f, 0.10f, 50);
@@ -3047,6 +3218,10 @@ int GamepadModule::handle_grid_button(SDL_GameControllerButton button, bool down
                 if (power_sel_ > 0 || power_active_) {
                     power_sel_ = 0;
                     power_active_ = false;
+                } else if (tile_power_) {
+                    tile_power_ = false;
+                } else if (swap_mode()) {
+                    swap_grab_ = false;
                 } else if (aiming_) {
                     /* Tapping the picked plant again puts it down without firing. */
                     const int r = grid_row_, c = grid_col_;
@@ -3082,8 +3257,13 @@ std::string GamepadModule::bound_action(SDL_GameControllerButton button) const {
 /* An assigned action, done on the box's tile the way a finger would: shovel and Plant Food are tapped and
  * then the tile; a power-up is switched on and then aimed with A; anything else is just pressed. */
 void GamepadModule::lawn_action(const std::string &action) {
+    if (bare_board() && action != "pause" && action != "speed") return;
     float cx = 0.0f, cy = 0.0f;
     grid_cell_norm(&cx, &cy);
+    if (swap_mode() && (action == "shovel" || action == "plant_food")) {
+        if (action == "shovel") buy_upgrade();
+        return;
+    }
     if (action == "shovel" || action == "plant_food") {
         if (aiming_ || grid_col_ == 0) return; /* nothing to dig up or feed in the mower column */
         queue_tap_bind(0.0f, action.c_str());
@@ -3103,10 +3283,16 @@ void GamepadModule::activate_power(int n) {
     std::snprintf(name, sizeof(name), "power_%d", n);
     queue_tap_bind(0.0f, name);
     power_sel_ = 0;
-    power_active_ = true;
-    power_timer_ = 0.0f;
     aiming_ = false;
     rumble_now(0.40f, 0.40f, 160);
+    swap_grab_ = false;
+    if (swap_mode() && n != 3) { /* Beghouled's shuffle needs no target and its shovel takes the box's tile */
+        tile_power_ = n == 2;
+        return;
+    }
+    tile_power_ = false;
+    power_active_ = true;
+    power_timer_ = 0.0f;
     /* Power-ups are aimed at zombies, tapped or dragged where they stand, so the selector steps aside and
      * the cursor takes over from the box's tile: left stick moves it, A is the finger (hold and move to
      * drag), B goes back to the selector. It ends by itself after the power-up's time. */
@@ -3234,7 +3420,7 @@ void GamepadModule::bank_step(int step) {
 /* Right stick up/down: on a conveyor it slides the frame along the belt (to catch a packet still on its
  * way up); with a regular seed bank it steps packet by packet like LB / RB. */
 void GamepadModule::tick_bank_right_stick(float dt_sec) {
-    if (!pvz2_game_has_seed_packets()) return;
+    if (!bank_shown()) return;
     const float ry = axis_to_float(SDL_GameControllerGetAxis(controller_, SDL_CONTROLLER_AXIS_RIGHTY));
     if (pvz2_game_level_has_conveyor()) {
         if (std::fabs(ry) < stick_deadzone_) {
@@ -3282,7 +3468,20 @@ void GamepadModule::tick_bank_right_stick(float dt_sec) {
 void GamepadModule::tick_aim_trigger(float dt_sec) {
     const bool rt = trigger_to_float(SDL_GameControllerGetAxis(controller_, SDL_CONTROLLER_AXIS_TRIGGERRIGHT)) >=
                     trigger_threshold_;
-    if (rt && !rt_prev_ && !(grid_col_ == 0 && !aiming_)) { /* no plant to aim with in the mower column */
+    bool fire = rt && !rt_prev_;
+    if (swap_mode()) {
+        fire = false; /* plants cannot be aimed there: a tap is the start of a swap */
+    } else if (pvz2_game_level_has_railcarts() && !aiming_) {
+        /* On rails RT may be about to drag the cart, so it only aims when it is let go without having moved. */
+        if (fire && grid_col_ > 0) {
+            cart_rt_ = true;
+            cart_moved_ = cart_finger_; /* still on its way from the last drag: go on with it */
+        }
+        fire = !rt && cart_rt_ && !cart_moved_;
+        if (!rt) cart_rt_ = false;
+    }
+    tick_cart_finger(dt_sec);
+    if (fire && !(grid_col_ == 0 && !aiming_)) { /* no plant to aim with in the mower column */
         float cx = 0.0f, cy = 0.0f;
         grid_cell_norm(&cx, &cy);
         queue_tap(0.0f, cx, cy);
@@ -3334,7 +3533,7 @@ void GamepadModule::tick_chooser(float dt_sec) {
         chooser_was_active_ = true;
         chooser_col_ = 1;
         chooser_row_ = 1;
-        pending_taps_.clear();
+        drop_pending_taps();
     }
     tick_stick_steps(dt_sec, &GamepadModule::chooser_move);
 
@@ -3368,15 +3567,22 @@ void GamepadModule::tick_grid(float dt_sec) {
         grid_was_active_ = true;
         grid_row_ = (grid_rows_ + 1) / 2;
         grid_col_ = 1;
-        seed_slot_ = 1;
+        seed_slot_ = pvz2_game_level_minigame() == PVZ2_MINIGAME_VASEBREAKER ? 0 : 1; /* A breaks the vases */
         conveyor_y_ = kConveyorY0;
         belt_lost_frames_ = 0;
         belt_last_ms_ = 0;
-        pending_taps_.clear();
+        drop_pending_taps();
         aiming_ = false;
         power_sel_ = 0;
         power_active_ = false;
+        swap_grab_ = false;
+        tile_power_ = false;
+        cart_rt_ = false;
     }
+    /* The row's mower is gone (launched, or the level has none): the box goes back onto the lawn. */
+    if (grid_col_ == 0 && !mower_held_ && min_grid_col(grid_row_) == 1) grid_col_ = 1;
+    grid_col_ = std::min(grid_col_, max_grid_col());
+    if (pvz2_game_level_minigame() == PVZ2_MINIGAME_CANNONS) grid_col_ = kCannonCol;
     tick_aim_trigger(dt_sec);
     tick_stick_steps(dt_sec, &GamepadModule::grid_move);
     tick_bank_right_stick(dt_sec);
@@ -3393,7 +3599,9 @@ void GamepadModule::tick_grid(float dt_sec) {
     /* Keep collecting what lands on the tile while the box rests there (not while a power-up is aimed:
      * every pickup tap would spend it). */
     sweep_timer_ += dt_sec;
-    if (sweep_timer_ >= kSweepEverySec && !aiming_ && !power_active_) {
+    bool dragging = false; /* a pickup tap in the middle of a drag would be a second finger */
+    for (const PendingTap &t : pending_taps_) dragging = dragging || t.type >= 0;
+    if (sweep_timer_ >= kSweepEverySec && !aiming_ && !power_active_ && !tile_power_ && !cart_rt_ && !cart_finger_ && !dragging) {
         sweep_timer_ = 0.0f;
         sweep_tile_for_pickups();
     }
@@ -3515,7 +3723,7 @@ bool GamepadModule::ensure_icon_texture() {
 
 /* One button prompt, `h` pixels tall, centred on (cx, cy). Needs GL_TEXTURE_2D on and the atlas bound. */
 void GamepadModule::probe_conveyor(SDL_Window *window) {
-    if (!window || !controller_ready() || !pvz2_game_is_in_level() || !pvz2_game_level_has_conveyor()) {
+    if (!window || !controller_ready() || !pvz2_game_board_playable() || !pvz2_game_level_has_conveyor()) {
         belt_packets_.clear();
         belt_lost_frames_ = 0;
         belt_last_ms_ = 0;
@@ -3734,6 +3942,30 @@ void GamepadModule::draw_seed_frame(float x, float y, float w, float h, float pu
     glEnd();
 }
 
+/* The gold arrow centred on a point and turned towards a direction. */
+void GamepadModule::draw_dir_arrow(DpadDir dir, float cx, float cy, float sz) const {
+    using namespace pvz2native::gamepad_icons;
+    const Rect &r = kRects[ARROW_LEFT];
+    const float u0 = static_cast<float>(r.x) / kAtlasW, u1 = static_cast<float>(r.x + r.w) / kAtlasW;
+    const float v0 = static_cast<float>(r.y) / kAtlasH, v1 = static_cast<float>(r.y + r.h) / kAtlasH;
+    /* where the picture's left goes on screen; its top follows, so the light stays on the upper side */
+    const float lx = dir == DpadDir::Left ? -1.0f : dir == DpadDir::Right ? 1.0f : 0.0f;
+    const float ly = dir == DpadDir::Up ? -1.0f : dir == DpadDir::Down ? 1.0f : 0.0f;
+    const float tx = lx == 0.0f ? -1.0f : 0.0f, ty = lx == 0.0f ? 0.0f : -1.0f;
+    const float h = sz * 0.5f;
+    const auto corner = [&](float u, float v, float l, float t) {
+        glTexCoord2f(u, v);
+        glVertex2f(cx + (lx * l + tx * t) * h, cy + (ly * l + ty * t) * h);
+    };
+    glColor4f(1, 1, 1, draw_alpha_);
+    glBegin(GL_QUADS);
+    corner(u0, v0, 1.0f, 1.0f);
+    corner(u1, v0, -1.0f, 1.0f);
+    corner(u1, v1, -1.0f, -1.0f);
+    corner(u0, v1, 1.0f, -1.0f);
+    glEnd();
+}
+
 void GamepadModule::draw_arrow(int icon, float tip_x, float tip_y, float sz, bool left) const {
     using namespace pvz2native::gamepad_icons;
     const Rect &r = kRects[icon];
@@ -3764,7 +3996,7 @@ void GamepadModule::draw(SDL_Window *window) {
     const bool dialog = !pause && dialog_active();
     const bool map = !pause && !dialog && !grid_ready() && map_active();
     const bool power_cursor =
-        !pause && power_active_ && controller_mode_ && !overlay_open() && pvz2_game_is_in_level();
+        !pause && power_active_ && controller_mode_ && !overlay_open() && pvz2_game_board_playable();
     const bool menu = !pause && !dialog && !map && !power_cursor && !grid_ready() && menu_active();
     const bool zen = !pause && !dialog && !map && !menu && zen_active();
     const bool modal = !pause && !dialog && modal_active();
@@ -4017,7 +4249,7 @@ void GamepadModule::draw(SDL_Window *window) {
         const float inset = 0.028f;
         const float bx = (cx - tw * (0.5f - inset)) * W, by = (cy - th * (0.5f - inset)) * H;
         const float bw = tw * (1.0f - 2 * inset) * W, bh = th * (1.0f - 2 * inset) * H;
-        const int box_style = aiming_ ? 1 : (power_active_ ? 2 : 0);
+        const int box_style = aiming_ ? 1 : (power_active_ || tile_power_ || swap_grab_ || cart_rt_ ? 2 : 0);
 
         if (ensure_icon_texture()) {
             using namespace pvz2native::gamepad_icons;
@@ -4032,6 +4264,21 @@ void GamepadModule::draw(SDL_Window *window) {
                 draw_icon(A, cx * W + tw * 0.62f * W + ah * 0.55f, cy * H - ah * 0.55f, icon_h * 0.7f);
             } else {
                 draw_corner_box(bx, by, bw, bh, box_style, pulse, H);
+                /* Beghouled: A takes the plant; then (as with a minecart on RT) arrows where it can go. */
+                const bool carts = pvz2_game_level_has_railcarts() && cart_rt_;
+                if (swap_grab_ || carts) {
+                    const float sz = 0.050f * H;
+                    const float out = 0.004f * H * (0.5f + 0.5f * std::sin(static_cast<float>(SDL_GetTicks()) * 0.009f));
+                    const float mx = bx + bw * 0.5f, my = by + bh * 0.5f;
+                    if (grid_row_ > 1) draw_dir_arrow(DpadDir::Up, mx, by - out, sz);
+                    if (grid_row_ < grid_rows_) draw_dir_arrow(DpadDir::Down, mx, by + bh + out, sz);
+                    if (swap_grab_ && grid_col_ > 1) draw_dir_arrow(DpadDir::Left, bx - out, my, sz);
+                    if (swap_grab_ && grid_col_ < max_grid_col()) draw_dir_arrow(DpadDir::Right, bx + bw + out, my, sz);
+                } else if (swap_mode() || tile_power_) {
+                    draw_icon(A, bx + bw, by, icon_h * 0.8f);
+                } else if (pvz2_game_level_has_railcarts() && !pvz2_game_is_in_level()) {
+                    draw_icon(RT, bx + bw, by, icon_h); /* "Drag the minecart" */
+                }
             }
 
             /* The power-up Back has picked: a 3D gold arrow centred above its button, pointing down at it. */
@@ -4054,7 +4301,7 @@ void GamepadModule::draw(SDL_Window *window) {
             }
 
             /* The chosen seed packet: a 9-slice PvZ2 gold frame and a bobbing 3D arrow pointing at it. */
-            const bool packets = pvz2_game_has_seed_packets() != 0;
+            const bool packets = bank_shown();
             const bool conveyor = pvz2_game_level_has_conveyor() != 0;
             float pw = 0.0f, ph = 0.0f;
             bank_packet_size_px(H, &pw, &ph);
@@ -4105,10 +4352,16 @@ void GamepadModule::draw(SDL_Window *window) {
             bool start_custom = false;
             for (const Assigned &a : kAssigned) {
                 const std::string act = bound_action(a.button);
-                if (act.empty()) continue;
+                if (act.empty() || (bare_board() && act != "pause" && act != "speed")) continue;
                 if (a.button == SDL_CONTROLLER_BUTTON_START) {
                     if (act == "pause") continue; /* drawn on the pause button below */
                     start_custom = true;
+                }
+                if (swap_mode() && (act == "shovel" || act == "plant_food")) {
+                    /* Beghouled has neither: the shovel's button buys the framed upgrade. */
+                    if (act == "shovel" && seed_frame_y >= 0.0f)
+                        draw_icon(a.icon, seed_frame_right + arr_sz * 0.96f + icon_h * 0.52f, seed_frame_y, icon_h);
+                    continue;
                 }
                 const int idx = find_focus_by_name(act.c_str());
                 if (idx < 0) continue;
@@ -4119,7 +4372,7 @@ void GamepadModule::draw(SDL_Window *window) {
             }
             /* Back on the power-ups. */
             const int p1 = find_focus_by_name("power_1");
-            if (p1 >= 0) {
+            if (p1 >= 0 && !bare_board()) {
                 const FocusPoint &f = focus_points_[static_cast<size_t>(p1)];
                 draw_icon(BACK, f.nx * W - 0.080f * H, f.ny * H - 0.045f * H, icon_h * 0.75f);
             }
@@ -4134,8 +4387,9 @@ void GamepadModule::draw(SDL_Window *window) {
             if (!start_custom)
                 draw_icon(START, (1.0f - kPauseFromRight / asp) * W - 0.035f * H, kTopButtonsY * H + 0.045f * H,
                           icon_h * 0.75f);
-            draw_icon(LT, (1.0f - kSpeedFromRight / asp) * W - 0.045f * H, kTopButtonsY * H + 0.040f * H,
-                      icon_h * 0.9f);
+            if (pvz2_game_is_in_level())
+                draw_icon(LT, (1.0f - kSpeedFromRight / asp) * W - 0.045f * H, kTopButtonsY * H + 0.040f * H,
+                          icon_h * 0.9f);
             /* Last Stand, before the battle: L3 on the "Let's rock" button. */
             if (pvz2_game_level_last_stand() && !last_stand_started_ &&
                 bound_action(SDL_CONTROLLER_BUTTON_LEFTSTICK).empty())

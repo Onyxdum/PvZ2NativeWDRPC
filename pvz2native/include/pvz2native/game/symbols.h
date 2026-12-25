@@ -348,6 +348,10 @@ struct GameSymbols {
          * auto-pickup sweeps (Touch.id 0x504Bxxxx) skip interactive plants/grid items (priorities 1, 2, 3, 6)
          * while still collecting sun, coins, and plant food. */
         std::uint32_t touch_dispatch_blx;
+        /* LawnMower::Update(this), called every frame for each mower on the lawn (push {r4-sl, fp, lr}), and where
+         * the mower keeps its row (from 0) and m_mowerState (1 driving in, 2 ready, 3 and up launched). */
+        std::uint32_t lawn_mower_update_fn;
+        std::uint32_t lawn_mower_row_at, lawn_mower_state_at;
     } patch;
 
     /* Optional offsets used by diagnostics/guest_probe to diagnose blank frames

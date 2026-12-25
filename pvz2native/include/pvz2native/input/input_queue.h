@@ -72,11 +72,6 @@ void pvz2_input_push_text(const char *utf8);
  * Used to restrict plant selection shortcuts (e.g. bind_plant_1 .. bind_plant_8). */
 int pvz2_game_can_select_plants(void);
 
-/* Returns 1 while playing a level that has seed packets to pick from -- like
- * pvz2_game_can_select_plants, but conveyor-belt and Zomboss levels count too (not Vasebreaker or
- * Beghouled). Used by the controller's lawn mode. */
-int pvz2_game_has_seed_packets(void);
-
 /* Returns 1 while the seed chooser (pick your plants before a level) is on screen. */
 int pvz2_game_in_seed_chooser(void);
 
@@ -106,9 +101,37 @@ int pvz2_game_level_has_conveyor(void);
  * "Let's rock"): the last level file read had a LastStandMinigameProperties module. */
 int pvz2_game_level_last_stand(void);
 
+/* The minigame the level being played is, told by the modules of the last level file read. */
+enum {
+    PVZ2_MINIGAME_NONE = 0,
+    PVZ2_MINIGAME_BEGHOULED,   /* swap neighbouring plants; the seed bank sells upgrades */
+    PVZ2_MINIGAME_VASEBREAKER, /* break vases; the seed packets lie on the lawn */
+    PVZ2_MINIGAME_CAMELS,      /* Mummy Memory: turn over the zombies' tablets */
+    PVZ2_MINIGAME_CANNONS,     /* Cannons Away: each row's cannon fires when tapped */
+};
+int pvz2_game_level_minigame(void);
+
+/* Returns 1 when the level being played has a seed bank or a conveyor belt at all. */
+int pvz2_game_level_has_seed_bank(void);
+
+/* Returns 1 when the level being played has minecarts on rails (they are dragged up and down). */
+int pvz2_game_level_has_railcarts(void);
+
+/* Returns 1 while a lawn mower stands ready in that row (from 1): 0 in levels without mowers, in the difficulty
+ * modes that take them away and once the row's mower has been launched. */
+int pvz2_game_mower_in_row(int row);
+
 /* Returns 1 if the game is currently in an active level (PlayingLevel state).
  * Used so pressing Escape pauses the level instead of opening the custom settings menu. */
 int pvz2_game_is_in_level(void);
+
+/* The same, and also 1 while a minigame shows how it is played ("Board State" = Tutorial): the lawn already takes
+ * touches then, so the controller's box has to be on it. */
+int pvz2_game_board_playable(void);
+
+/* Returns 1 while a level is introduced: the look at the lawn, the objectives box and the seed chooser, which
+ * levels with a conveyor belt and most minigames do without. */
+int pvz2_game_in_level_intro(void);
 
 /* Returns 1 if the current board is paused (pause dialog open). */
 int pvz2_game_is_paused(void);
