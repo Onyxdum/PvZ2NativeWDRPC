@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 
-#define PVZ2NATIVE_APP_VERSION "v1.10.2"
+#define PVZ2NATIVE_APP_VERSION "v1.11.0"
 
 /* Checks the latest GitHub release on a worker thread (never blocks the start). A newer one, not
  * skipped by the player, is offered on the settings panel when the main menu is reached: Update
