@@ -13,6 +13,7 @@
 #include "stb_truetype.h"
 
 #include <pvz2native/config_screen.h>
+#include <pvz2native/input/input_queue.h>
 #include <pvz2native/config.h>
 #include <pvz2native/achievements.h>
 #include <pvz2native/credits_screen.h>
@@ -2382,7 +2383,7 @@ static std::vector<Item> build_items(Screen screen, const Strings *str) {
         std::string top_lbl, top_val;
         if (cc->provider == PVZ2_CLOUD_NAS || cc->provider == PVZ2_CLOUD_SERVER) {
             if (cc->auth_discord_id[0] != '\0') {
-                top_lbl = str->cloud_acc_discord;
+                top_lbl = pvz2_cloud_session_expired() ? str->cloud_signin_discord : str->cloud_acc_discord;
                 top_val = std::string(cc->auth_discord_name[0] ? cc->auth_discord_name : "Discord") +
                           " (" + cc->auth_discord_id + ")";
             } else {
@@ -5383,6 +5384,11 @@ void config_screen_play_exit_sound(void) {
 }
 
 void config_screen_play_achievement_unlock_sound(void) {
+	pvz2_cloud_session_flush();
+	/* Kept until the game has loaded: nobody reads a notification over the loading bar. */
+	static bool s_loaded = false;
+	if (!s_loaded) s_loaded = pvz2_game_on_main_menu() || pvz2_game_on_world_map() || pvz2_game_is_in_level();
+	if (s_loaded && pvz2_cloud_session_take_notice()) toast_push(pvz2_cloud_session_expired_text(ui_locale()));
 	refresh_ui_sfx_from_prefs();
 	play_sound(g_snd_achieve_unlock);
 }

@@ -671,11 +671,11 @@ int run_hidden_cmd(const std::string &cmd) {
     return (int)code;
 }
 #else
-int run_hidden_cmd(const std::string &cmd) { return std::system((cmd + " >/dev/null 2>&1").c_str()); }
+int run_hidden_cmd(const std::string &cmd) { return std::system(("( " + cmd + " ) >/dev/null 2>&1").c_str()); }
 #endif
 
 /* Own thread (curl can take seconds): tell the server this player joined the owner of `secret`. */
-void report_join(std::string secret) {
+void report_join(std::string secret, bool renewed = false) {
     const std::size_t dot = secret.find('.');
     const std::string host = dot == std::string::npos ? std::string() : secret.substr(0, dot);
     const std::string code = dot == std::string::npos ? std::string() : secret.substr(dot + 1);
@@ -707,9 +707,10 @@ void report_join(std::string secret) {
         std::ofstream f(in_f, std::ios::binary);
         f << "{\"host\":\"" << host << "\",\"code\":\"" << code << "\"}";
     }
+    const std::string token = cc->auth_discord_token;
     const std::string cmd = "curl -sS -m 15 -X POST -H \"Content-Type: application/json\" -H \"X-Client-Version: " +
                             std::string(game_is_661() ? "6.6.1" : "4.5.2") + "\" -H \"X-Discord-Id: " +
-                            cc->auth_discord_id + "\" -H \"Authorization: Bearer " + cc->auth_discord_token +
+                            cc->auth_discord_id + "\" -H \"Authorization: Bearer " + token +
                             "\" --data-binary @\"" + in_f.string() + "\" -o \"" + out_f.string() + "\" \"" + base +
                             "/joust/v1/live/party\"";
     run_hidden_cmd(cmd);
@@ -722,6 +723,13 @@ void report_join(std::string secret) {
     std::filesystem::remove(in_f, ec);
     std::filesystem::remove(out_f, ec);
     if (resp.find("\"ok\":true") == std::string::npos && resp.find("\"ok\": true") == std::string::npos) {
+        if (resp.find("INVALID_PLAYER_ID") != std::string::npos) {
+            if (!renewed && pvz2_cloud_session_rejected(token.c_str(), true)) {
+                report_join(secret, true);
+                return;
+            }
+            if (pvz2_cloud_session_expired()) return; /* the player is told about that instead */
+        }
         pvz2_log("[discord] join: server refused or unreachable: %s", resp.substr(0, 200).c_str());
         join_toast(L6("Could not join your friend's game", "No se pudo unir a la partida de tu amigo",
                       "Impossible de rejoindre la partie de ton ami", "Beitritt zum Spiel deines Freundes fehlgeschlagen",
@@ -1078,7 +1086,7 @@ void handle_join_events(Ipc &ipc, unsigned &nonce) {
             }
         }
     }
-    for (std::string &s : secrets) std::thread(report_join, std::move(s)).detach();
+    for (std::string &s : secrets) std::thread(report_join, std::move(s), false).detach();
     if (answer == 0 || !ipc.is_open()) return;
     const char *cmd = answer == 1 ? "SEND_ACTIVITY_JOIN_INVITE" : "CLOSE_ACTIVITY_REQUEST";
     ipc.send(1, std::string("{\"cmd\":\"") + cmd + "\",\"args\":{\"user_id\":\"" + json_escape(answer_id) +

@@ -161,7 +161,8 @@ int run_hidden(const std::string &cmd) {
     return (int)code;
 }
 #else
-int run_hidden(const std::string &cmd) { return std::system((cmd + " >/dev/null 2>&1").c_str()); }
+/* In a subshell: commands here send their own output to a file, which the outer redirection must not undo. */
+int run_hidden(const std::string &cmd) { return std::system(("( " + cmd + " ) >/dev/null 2>&1").c_str()); }
 #endif
 
 std::string percent_encode(const char *s) {
@@ -294,12 +295,13 @@ bool linked(const Pvz2CloudConfig *cloud) {
 /* One request to <cloud server>/friends/v1/<route> as the linked Discord account. Returns the HTTP status
  * (0 when the server could not be reached); `out` gets the body. */
 int friends_http(const char *method, const std::string &route, const std::string &body, std::string &out,
-                 int timeout_s = 12) {
+                 int timeout_s = 12, bool renewed = false) {
     out.clear();
     const Pvz2CloudConfig *cloud = pvz2_cloud_config();
     if (!linked(cloud)) return 0;
     std::string base = cloud->nas_server_url[0] ? cloud->nas_server_url : PVZ2_DEFAULT_NAS_SERVER_URL;
     while (!base.empty() && base.back() == '/') base.pop_back();
+    const std::string token = cloud->auth_discord_token;
     static std::atomic<unsigned> s_seq{0};
     const std::filesystem::path dir = std::filesystem::temp_directory_path();
     const std::string tag = "pvz2_friends_" + std::to_string(s_seq.fetch_add(1)) + "_";
@@ -309,7 +311,7 @@ int friends_http(const char *method, const std::string &route, const std::string
     std::string cmd = "curl -sS -m " + std::to_string(timeout_s) + " -X " + method +
                       " -H \"Content-Type: application/json\""
                       " -H \"X-Discord-Id: " + std::string(cloud->auth_discord_id) + "\""
-                      " -H \"Authorization: Bearer " + std::string(cloud->auth_discord_token) + "\"";
+                      " -H \"Authorization: Bearer " + token + "\"";
     const std::string enc_name = percent_encode(cloud->auth_discord_name);
     if (!enc_name.empty()) cmd += " -H \"X-Discord-Name: " + enc_name + "\"";
     if (std::strcmp(method, "POST") == 0) {
@@ -327,6 +329,8 @@ int friends_http(const char *method, const std::string &route, const std::string
     std::filesystem::remove(code_file, ec);
     const int status = (rc != 0 || code.empty()) ? 0 : std::atoi(std::string(code.begin(), code.end()).c_str());
     out.assign(bytes.begin(), bytes.end());
+    if (status == 401 && !renewed && pvz2_cloud_session_rejected(token.c_str(), false))
+        return friends_http(method, route, body, out, timeout_s, true);
     if (status != 200)
         pvz2_log("[friends] %s %s/friends/v1/%s: curl rc=%d, HTTP %d", method, base.c_str(), route.c_str(), rc,
                  status);
@@ -1516,7 +1520,9 @@ void draw_screen(float win_w, float win_h) {
         return;
     }
     if (rows.empty()) {
-        centre_message(state == ListState::Loading
+        centre_message(state == ListState::Error && pvz2_cloud_session_expired()
+                           ? pvz2_cloud_session_expired_text(pvz2_config() ? pvz2_config()->user_locale : nullptr)
+                       : state == ListState::Loading
                            ? L6("Loading...", "Cargando...", "Chargement...", "Lädt...", "Carregando...", "Caricamento...")
                        : state == ListState::Error
                            ? L6("Could not reach the server", "No se pudo conectar con el servidor",
@@ -2070,6 +2076,7 @@ void friends_claim_gifts_at_boot(void) {
     }
     std::string out;
     const int status = friends_http("GET", "gifts", "", out, 6);
+    pvz2_cloud_session_flush(); /* this request may have renewed the Discord session */
     pvz2_log("[friends] boot: gifts checked (HTTP %d, %zu bytes)", status, out.size());
     if (status != 200 || out.empty()) return;
     /* Gifts already written into the save but not acknowledged (the ack failed): never added twice. */

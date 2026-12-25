@@ -90,7 +90,7 @@ int run_hidden(const std::string &cmd) {
     return (int)code;
 }
 #else
-int run_hidden(const std::string &cmd) { return std::system((cmd + " >/dev/null 2>&1").c_str()); }
+int run_hidden(const std::string &cmd) { return std::system(("( " + cmd + " ) >/dev/null 2>&1").c_str()); }
 #endif
 
 /* Only Discord's own CDN, and nothing a shell could read as syntax. */

@@ -83,6 +83,10 @@ std::string cloud_file_name() {
 std::atomic<bool> g_auth_running{false};
 std::atomic<bool> g_auth_listening{false};
 std::atomic<std::time_t> g_auth_deadline{0};
+/* The Discord session (see pvz2_cloud_session_rejected). */
+std::atomic<bool> g_session_expired{false};  /* refused and not renewable: the player has to sign in again */
+std::atomic<bool> g_session_notice{false};   /* tell the player so on the next frame */
+std::atomic<bool> g_session_unsaved{false};  /* renewed on another thread, config.ini not written yet */
 char g_last_locale[16] = "en_US";
 
 struct CloudStrings {
@@ -582,7 +586,8 @@ void load_cloud_section() {
             if (p >= 0 && p < PVZ2_CLOUD_PROVIDER_COUNT) g_cfg.provider = p;
         } else if (k == "auto_sync") {
             g_cfg.auto_sync = (v == "1" || to_lower(v) == "true" || to_lower(v) == "yes") ? 1 : 0;
-        } else if ((k == "auth_discord_id" || k == "auth_discord_token" || k == "gdrive_token" ||
+        } else if ((k == "auth_discord_id" || k == "auth_discord_token" || k == "auth_discord_refresh" ||
+                    k == "gdrive_token" ||
                     k == "gdrive_refresh_token" || k == "gdrive_file_id" || k == "gist_token" || k == "gist_id") &&
                    !v.empty() && !plain_token(v)) {
             pvz2_log("[cloud] %s in config.ini has characters it cannot have -- ignored", k.c_str());
@@ -602,6 +607,8 @@ void load_cloud_section() {
             copy_str(g_cfg.auth_discord_name, sizeof(g_cfg.auth_discord_name), v);
         } else if (k == "auth_discord_token") {
             copy_str(g_cfg.auth_discord_token, sizeof(g_cfg.auth_discord_token), v);
+        } else if (k == "auth_discord_refresh") {
+            copy_str(g_cfg.auth_discord_refresh, sizeof(g_cfg.auth_discord_refresh), v);
         } else if (k == "auth_discord_avatar") {
             copy_str(g_cfg.auth_discord_avatar, sizeof(g_cfg.auth_discord_avatar), v);
         } else if (k == "gdrive_user") {
@@ -1395,6 +1402,11 @@ bool exchange_github_oauth_code(const std::string &code, std::string &user_out) 
     return true;
 }
 
+/* Discord's API (a test build may point it at a local stand-in). */
+#ifndef PVZ2_DISCORD_API
+#define PVZ2_DISCORD_API "https://discord.com/api/v10"
+#endif
+
 bool exchange_discord_oauth_code(const std::string &code, const std::string &verifier, std::string &user_out) {
     const fs::path tmp_out = fs::temp_directory_path() / "pvz2_discord_tok.json";
     std::error_code ec;
@@ -1409,7 +1421,7 @@ bool exchange_discord_oauth_code(const std::string &code, const std::string &ver
         << "-d \"redirect_uri=http://127.0.0.1:" << kAuthPort << "/auth\" "
         << "-d \"code_verifier=" << verifier << "\" "
         << "-o \"" << tmp_out.string() << "\" "
-        << "\"https://discord.com/api/v10/oauth2/token\"";
+        << "\"" PVZ2_DISCORD_API "/oauth2/token\"";
 
     if (run_cmd_quiet(cmd.str()) != 0) {
         fs::remove(tmp_out, ec);
@@ -1423,13 +1435,14 @@ bool exchange_discord_oauth_code(const std::string &code, const std::string &ver
     const std::string tjson(reinterpret_cast<const char *>(bytes.data()), bytes.size());
     const std::string access_tok = json_extract_string(tjson, "access_token");
     if (!plain_token(access_tok)) return false;
+    const std::string refresh_tok = json_extract_string(tjson, "refresh_token");
 
     const fs::path tmp_u = fs::temp_directory_path() / "pvz2_discord_user.json";
     fs::remove(tmp_u, ec);
     const std::string ucmd =
         "curl -sS -f -m 10 -H \"Authorization: Bearer " + access_tok + "\" "
         "-o \"" + tmp_u.string() + "\" "
-        "\"https://discord.com/api/v10/users/@me\"";
+        "\"" PVZ2_DISCORD_API "/users/@me\"";
     if (run_cmd_quiet(ucmd) != 0) {
         fs::remove(tmp_u, ec);
         return false;
@@ -1450,11 +1463,76 @@ bool exchange_discord_oauth_code(const std::string &code, const std::string &ver
         copy_str(g_cfg.auth_discord_id, sizeof(g_cfg.auth_discord_id), id);
         copy_str(g_cfg.auth_discord_name, sizeof(g_cfg.auth_discord_name), username);
         copy_str(g_cfg.auth_discord_token, sizeof(g_cfg.auth_discord_token), access_tok);
+        copy_str(g_cfg.auth_discord_refresh, sizeof(g_cfg.auth_discord_refresh),
+                 plain_token(refresh_tok) ? refresh_tok : std::string());
         copy_str(g_cfg.auth_discord_avatar, sizeof(g_cfg.auth_discord_avatar), json_extract_string(ujson, "avatar"));
     }
+    g_session_expired = false;
+    g_session_notice = false;
     pvz2_cloud_save_config();
     user_out = username + " (" + id + ")";
     return true;
+}
+
+/* Asks Discord for a new session with the refresh token kept at sign-in. 1 = renewed, 0 = Discord could not be
+ * asked (try again later), -1 = Discord says that token is no longer good. */
+int refresh_discord_session() {
+    std::string refresh_tok;
+    {
+        std::lock_guard<std::mutex> lk(g_cfg_mutex);
+        refresh_tok = g_cfg.auth_discord_refresh;
+    }
+    if (!plain_token(refresh_tok)) return -1;
+
+    const fs::path tmp_out = fs::temp_directory_path() / ("pvz2_discord_ref_" + random_hex(8) + ".json");
+    std::error_code ec;
+    /* No -f: the reason of a refusal is in the body. */
+    const std::string cmd =
+        "curl -sS -m 10 -X POST --data-urlencode \"refresh_token=" + refresh_tok + "\" "
+        "-d \"client_id=" + discord_app_id() + "\" -d \"grant_type=refresh_token\" "
+        "-o \"" + tmp_out.string() + "\" \"" PVZ2_DISCORD_API "/oauth2/token\"";
+    const int rc = run_cmd_quiet(cmd);
+    std::vector<std::uint8_t> bytes;
+    if (rc == 0) read_file_bytes(tmp_out, bytes);
+    fs::remove(tmp_out, ec);
+    const std::string body(bytes.begin(), bytes.end());
+
+    const std::string access_tok = json_extract_string(body, "access_token");
+    if (plain_token(access_tok)) {
+        const std::string next = json_extract_string(body, "refresh_token");
+        std::lock_guard<std::mutex> lk(g_cfg_mutex);
+        copy_str(g_cfg.auth_discord_token, sizeof(g_cfg.auth_discord_token), access_tok);
+        /* Each refresh token works once: Discord sends the next one along. */
+        if (plain_token(next)) copy_str(g_cfg.auth_discord_refresh, sizeof(g_cfg.auth_discord_refresh), next);
+        g_session_unsaved = true;
+        return 1;
+    }
+    const std::string why = json_extract_string(body, "error");
+    pvz2_log("[cloud] Discord session not renewed: curl exit %d, %s", rc, why.empty() ? "no answer" : why.c_str());
+    if (why == "invalid_grant" || why == "invalid_client" || why == "unauthorized_client") {
+        std::lock_guard<std::mutex> lk(g_cfg_mutex);
+        /* Not if the player has signed in again meanwhile. */
+        if (refresh_tok != g_cfg.auth_discord_refresh) return 1;
+        g_cfg.auth_discord_refresh[0] = '\0';
+        g_session_unsaved = true;
+        return -1;
+    }
+    return 0;
+}
+
+const char *session_expired_text(const char *locale) {
+    const std::string l = std::string(locale && locale[0] ? locale : g_last_locale).substr(0, 2);
+    if (l == "es") return "Tu sesión de Discord ha caducado: vuelve a entrar en Guardado en la Nube";
+    if (l == "fr") return "Ta session Discord a expiré : reconnecte-toi dans Sauvegarde Cloud";
+    if (l == "de") return "Deine Discord-Sitzung ist abgelaufen: Melde dich im Cloud-Speicher neu an";
+    if (l == "pt") return "Sua sessão do Discord expirou: entre novamente no Salvamento na Nuvem";
+    if (l == "it") return "La tua sessione Discord è scaduta: accedi di nuovo nel Salvataggio Cloud";
+    return "Your Discord session has expired: sign in again in Cloud Save";
+}
+
+/* The cloud server's answer when Discord no longer accepts the session. */
+bool session_refused(int curl_rc, const std::string &body) {
+    return curl_rc == 22 && body.find("unauthorized_discord_token") != std::string::npos;
 }
 
 void close_sock(int s) {
@@ -1603,7 +1681,7 @@ std::string build_http_save_endpoint(const std::string &base_url) {
 }
 
 bool http_server_upload(const std::string &base_url, bool is_nas, char *status_out, std::size_t cap,
-                        const CloudStrings *cs) {
+                        const CloudStrings *cs, bool renewed = false) {
     if (g_cfg.auth_discord_id[0] == '\0' || g_cfg.auth_discord_token[0] == '\0') {
         std::snprintf(status_out, cap, "%s", cs->signin_discord_first);
         return false;
@@ -1631,15 +1709,17 @@ bool http_server_upload(const std::string &base_url, bool is_nas, char *status_o
     const fs::path resp = fs::temp_directory_path() / "pvz2_cloud_upload_resp.txt";
     std::error_code ec;
     fs::remove(resp, ec);
+    const std::string token = g_cfg.auth_discord_token;
     /* A few MB through the tunnel can take a while on a slow upload: 60 s, not 15. */
     const std::string cmd =
         "curl -sS --fail-with-body --connect-timeout 15 -m 60 -X PUT -H \"Content-Type: application/json\" "
         "-H \"X-Discord-Id: " + safe_id_slug(g_cfg.auth_discord_id) + "\" "
-        "-H \"Authorization: Bearer " + std::string(g_cfg.auth_discord_token) + "\" "
+        "-H \"Authorization: Bearer " + token + "\" "
         "-o \"" + resp.string() + "\" "
         "--data-binary @\"" + tmp.string() + "\" \"" + url + "\"";
     int rc = run_cmd_quiet(cmd);
     fs::remove(tmp, ec);
+    bool refused = false;
     {
         std::vector<std::uint8_t> body;
         read_file_bytes(resp, body);
@@ -1648,8 +1728,17 @@ bool http_server_upload(const std::string &base_url, bool is_nas, char *status_o
         pvz2_log("[cloud] upload %zu bytes (%zu files): curl exit %d, server said: %s", bundle.size(), count, rc,
                  text.empty() ? "(nothing)" : text.c_str());
         fs::remove(resp, ec);
+        refused = session_refused(rc, text);
     }
 
+    if (refused) {
+        if (!renewed && pvz2_cloud_session_rejected(token.c_str(), false))
+            return http_server_upload(base_url, is_nas, status_out, cap, cs, true);
+        if (g_session_expired) {
+            std::snprintf(status_out, cap, "%s", session_expired_text(nullptr));
+            return false;
+        }
+    }
     if (rc != 0) {
         std::snprintf(status_out, cap, cs->conn_failed_fmt,
                       is_nas ? "Cloud" : cs->server_word);
@@ -1661,7 +1750,7 @@ bool http_server_upload(const std::string &base_url, bool is_nas, char *status_o
 }
 
 bool http_server_download(const std::string &base_url, bool is_nas, char *status_out, std::size_t cap,
-                          const CloudStrings *cs) {
+                          const CloudStrings *cs, bool renewed = false) {
     if (g_cfg.auth_discord_id[0] == '\0' || g_cfg.auth_discord_token[0] == '\0') {
         std::snprintf(status_out, cap, "%s", cs->signin_discord_first);
         return false;
@@ -1676,20 +1765,31 @@ bool http_server_download(const std::string &base_url, bool is_nas, char *status
     fs::remove(tmp, ec);
 
     const std::string url = build_http_save_endpoint(base_url);
+    const std::string token = g_cfg.auth_discord_token;
     const std::string cmd =
-        "curl -sS -f -m 15 -H \"X-Discord-Id: " + safe_id_slug(g_cfg.auth_discord_id) + "\" "
-        "-H \"Authorization: Bearer " + std::string(g_cfg.auth_discord_token) + "\" "
+        "curl -sS --fail-with-body -m 15 -H \"X-Discord-Id: " + safe_id_slug(g_cfg.auth_discord_id) + "\" "
+        "-H \"Authorization: Bearer " + token + "\" "
         "-o \"" + tmp.string() + "\" \"" + url + "\"";
     int rc = run_cmd_quiet(cmd);
 
     std::vector<std::uint8_t> bytes;
     bool got_bytes = false;
-    if (rc == 0 && fs::exists(tmp, ec)) {
-        got_bytes = read_file_bytes(tmp, bytes);
+    if (fs::exists(tmp, ec)) {
+        got_bytes = read_file_bytes(tmp, bytes) && rc == 0;
     }
     fs::remove(tmp, ec);
-    if (rc != 0 && rc != 22) {
-        /* 22 = HTTP error (404: no save yet); anything else is the connection. */
+    const bool refused = session_refused(rc, std::string(bytes.begin(), bytes.end()));
+    if (refused) {
+        if (!renewed && pvz2_cloud_session_rejected(token.c_str(), false))
+            return http_server_download(base_url, is_nas, status_out, cap, cs, true);
+        if (g_session_expired) {
+            std::snprintf(status_out, cap, "%s", session_expired_text(nullptr));
+            return false;
+        }
+    }
+    if (refused || (rc != 0 && rc != 22)) {
+        /* 22 = HTTP error (404: no save yet); anything else is the connection, or a session that could not be
+         * renewed because Discord did not answer. */
         std::snprintf(status_out, cap, cs->conn_failed_fmt, is_nas ? "Cloud" : cs->server_word);
         return false;
     }
@@ -2116,6 +2216,7 @@ extern "C" void pvz2_cloud_save_config(void) {
         out.push_back(std::string("auth_discord_id = ") + g_cfg.auth_discord_id);
         out.push_back(std::string("auth_discord_name = ") + g_cfg.auth_discord_name);
         out.push_back(std::string("auth_discord_token = ") + g_cfg.auth_discord_token);
+        out.push_back(std::string("auth_discord_refresh = ") + g_cfg.auth_discord_refresh);
         out.push_back(std::string("auth_discord_avatar = ") + g_cfg.auth_discord_avatar);
         out.push_back(std::string("gdrive_user = ") + g_cfg.gdrive_user);
         out.push_back(std::string("gdrive_token = ") + g_cfg.gdrive_token);
@@ -2154,6 +2255,52 @@ extern "C" void pvz2_cloud_save_config(void) {
     for (const std::string &l : out) {
         wf << l << "\n";
     }
+}
+
+extern "C" bool pvz2_cloud_session_rejected(const char *used_token, bool player_asked) {
+    static std::mutex s_mutex; /* one renewal at a time: the others wait and use its token */
+    static std::time_t s_renewed = 0, s_told = 0;
+    std::lock_guard<std::mutex> one(s_mutex);
+    {
+        std::lock_guard<std::mutex> lk(g_cfg_mutex);
+        if (used_token && std::strcmp(used_token, g_cfg.auth_discord_token) != 0 && g_cfg.auth_discord_token[0])
+            return true; /* already renewed, or signed in again */
+    }
+    const std::time_t now = std::time(nullptr);
+    if (!g_session_expired) {
+        /* A session renewed minutes ago and refused again: another renewal would not help. */
+        const int res = (s_renewed != 0 && now - s_renewed < 600) ? -1 : refresh_discord_session();
+        if (res > 0) {
+            s_renewed = now;
+            pvz2_log("[cloud] Discord session renewed");
+            return true;
+        }
+        if (res == 0) return false;
+        g_session_expired = true;
+        pvz2_log("[cloud] Discord session expired: the player has to sign in again");
+    }
+    /* Said once per run, and again when the player uses something that needs it. */
+    if (s_told == 0 || (player_asked && now - s_told >= 8)) {
+        s_told = now;
+        g_session_notice = true;
+    }
+    return false;
+}
+
+extern "C" bool pvz2_cloud_session_expired(void) {
+    return g_session_expired;
+}
+
+extern "C" const char *pvz2_cloud_session_expired_text(const char *locale) {
+    return session_expired_text(locale);
+}
+
+extern "C" bool pvz2_cloud_session_take_notice(void) {
+    return g_session_notice.exchange(false);
+}
+
+extern "C" void pvz2_cloud_session_flush(void) {
+    if (g_session_unsaved.exchange(false)) pvz2_cloud_save_config();
 }
 
 /* Listens for the browser's answer and opens the sign-in page `build_url` gives. */
@@ -2390,6 +2537,7 @@ extern "C" bool pvz2_cloud_writes_locked(void) {
 }
 
 extern "C" void pvz2_cloud_restart_game(void) {
+    pvz2_cloud_session_flush();
 #if defined(_WIN32)
     char exe[MAX_PATH] = {};
     if (GetModuleFileNameA(nullptr, exe, MAX_PATH) > 0) {
@@ -2425,6 +2573,7 @@ extern "C" void pvz2_cloud_on_quit(void) {
         char msg[256] = {};
         pvz2_cloud_upload(msg, sizeof(msg), nullptr);
     }
+    pvz2_cloud_session_flush();
 }
 
 extern "C" bool pvz2_cloud_export_local(char *status_out, size_t status_cap, const char *locale) {

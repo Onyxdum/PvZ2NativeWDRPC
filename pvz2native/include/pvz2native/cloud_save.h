@@ -32,6 +32,8 @@ typedef struct Pvz2CloudConfig {
     char auth_discord_id[64];
     char auth_discord_name[128];
     char auth_discord_token[256];
+    /* Renews that token when it expires (Discord's last a week); "" for accounts linked before this was kept. */
+    char auth_discord_refresh[256];
     /* Discord avatar hash of that account ("" = Discord's default picture), for Battlez. */
     char auth_discord_avatar[64];
 
@@ -64,6 +66,15 @@ void pvz2_cloud_save_config(void);
 bool pvz2_cloud_start_provider_auth(char *status_out, size_t status_cap, const char *locale);
 /* The same for the Discord account, whatever the provider chosen for saves. */
 void pvz2_cloud_start_discord_auth(const char *locale);
+/* The server answered 401 to a request sent with `used_token`. true = there is a newer session, repeat the request
+ * once; false = Discord did not answer, or the session is over and the player is told to sign in again (once per run,
+ * and each time `player_asked` for something that needs it). Any thread; may take as long as a request. */
+bool pvz2_cloud_session_rejected(const char *used_token, bool player_asked);
+bool pvz2_cloud_session_expired(void);
+const char *pvz2_cloud_session_expired_text(const char *locale);
+/* Main thread: whether to show that text now, and writing a session renewed elsewhere to config.ini. */
+bool pvz2_cloud_session_take_notice(void);
+void pvz2_cloud_session_flush(void);
 bool pvz2_cloud_is_auth_in_progress(void);
 bool pvz2_cloud_is_provider_authenticated(void);
 

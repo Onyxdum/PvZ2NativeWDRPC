@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <pvz2native/log.h>
+#include <pvz2native/cloud_save.h>
 #include <cstdio>
 #include <cstdlib>
 
@@ -254,6 +255,8 @@ extern "C" void pvz2_session_end(pvz2_session_t *s) {
      * If a worker stays forever in sem_wait, join times out -- freeing the
      * session then races the still-running Jit (SIGSEGV). Hard-exit instead. */
     if (!rt_::join_leftover_guest_threads(&s->rt)) {
+        /* The same goes for main's cleanup: the cloud upload on exit. */
+        pvz2_cloud_on_quit();
         /* main never gets back to its own pvz2_updater_on_exit from here: install a downloaded update
          * (Linux) now, or it would sit in .pvz2_update forever. */
         pvz2_updater_on_exit();
