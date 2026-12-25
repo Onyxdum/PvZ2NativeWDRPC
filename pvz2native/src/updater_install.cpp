@@ -1,10 +1,9 @@
-#if !defined(_WIN32) || defined(PVZ2_UPDATER_SELFTEST)
-
 #include "updater_install.h"
 
 #include "minizip/unzip.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cctype>
 #include <cstring>
 #include <filesystem>
@@ -12,12 +11,21 @@
 #include <set>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <vector>
 
 namespace fs = std::filesystem;
 
 namespace pvz2_updater {
+
+fs::path u8path(const std::string &s) { return fs::path(std::u8string(s.begin(), s.end())); }
+
 namespace {
+
+std::string u8str(const fs::path &p) {
+    const std::u8string s = p.generic_u8string();
+    return std::string(s.begin(), s.end());
+}
 
 std::string lower(std::string s) {
     for (char &c : s) c = (char)std::tolower((unsigned char)c);
@@ -87,7 +95,7 @@ bool merge_presence_rules(const fs::path &dest, const fs::path &src, std::string
     }
 
     if (add.empty()) {
-        log += "  " + dest.filename().string() + " up to date (your rules are kept)\n";
+        log += "  " + u8str(dest.filename()) + " up to date (your rules are kept)\n";
         return true;
     }
     std::ofstream f(dest, std::ios::binary | std::ios::trunc);
@@ -96,7 +104,7 @@ bool merge_presence_rules(const fs::path &dest, const fs::path &src, std::string
     f << "\n; --- [ACTUALIZACION: Reglas nuevas anadidas automaticamente] ---\n";
     for (const auto &l : add) f << l << "\n";
     f.close();
-    log += "  merged " + std::to_string(add.size()) + " new line(s) into " + dest.filename().string() + "\n";
+    log += "  merged " + std::to_string(add.size()) + " new line(s) into " + u8str(dest.filename()) + "\n";
     return (bool)f;
 }
 
@@ -114,12 +122,37 @@ bool replace_file(const fs::path &src, const fs::path &dst, bool executable) {
                             fs::perms::others_read | fs::perms::others_exec,
                         fs::perm_options::replace, ec);
     }
+#ifdef _WIN32
+    /* A program that is running can be renamed, not replaced: move it aside first. Antivirus programs may hold a
+     * new file for a moment, so this is tried for a few seconds. */
+    fs::path old = dst;
+    old += ".pvz2old";
+    for (int i = 0; i < 12; ++i) {
+        fs::rename(tmp, dst, ec);
+        if (!ec) return true;
+        std::error_code ig;
+        fs::remove(old, ig);
+        fs::rename(dst, old, ec);
+        if (!ec) {
+            fs::rename(tmp, dst, ec);
+            if (!ec) {
+                fs::remove(old, ig);
+                return true;
+            }
+            fs::rename(old, dst, ig);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    }
+    fs::remove(tmp, ec);
+    return false;
+#else
     fs::rename(tmp, dst, ec);
     if (ec) {
         fs::remove(tmp, ec);
         return false;
     }
     return true;
+#endif
 }
 
 bool same_contents(const fs::path &a, const fs::path &b) {
@@ -148,10 +181,24 @@ bool is_executable_name(const std::string &rel) {
     return l == "pvz2" || (l.size() > 9 && l.compare(l.size() - 9, 9, ".appimage") == 0);
 }
 
+#ifdef _WIN32
+/* minizip opens names with the ANSI fopen; this one is given the fs::path itself. */
+voidpf ZCALLBACK open_path(voidpf, const void *filename, int) {
+    return _wfopen(static_cast<const fs::path *>(filename)->c_str(), L"rb");
+}
+#endif
+
 }  // namespace
 
-bool extract_zip(const std::string &zip_path, const std::string &dest_dir, std::string &err) {
+bool extract_zip(const fs::path &zip_path, const fs::path &dest_dir, std::string &err) {
+#ifdef _WIN32
+    zlib_filefunc64_def io{};
+    fill_fopen64_filefunc(&io);
+    io.zopen64_file = open_path;
+    unzFile uf = unzOpen2_64(&zip_path, &io);
+#else
     unzFile uf = unzOpen64(zip_path.c_str());
+#endif
     if (!uf) {
         err = "not a zip file";
         return false;
@@ -172,7 +219,7 @@ bool extract_zip(const std::string &zip_path, const std::string &dest_dir, std::
         std::replace(n.begin(), n.end(), '\\', '/');
         const bool unsafe = n.empty() || n[0] == '/' || n.find("..") != std::string::npos || n.find(':') != std::string::npos;
         if (!unsafe) {
-            fs::path out = fs::path(dest_dir) / fs::path(n);
+            fs::path out = dest_dir / u8path(n);
             if (n.back() == '/') {
                 fs::create_directories(out, ec);
             } else {
@@ -208,39 +255,52 @@ bool extract_zip(const std::string &zip_path, const std::string &dest_dir, std::
     return ok;
 }
 
-std::string package_root(const std::string &extracted_dir) {
+fs::path package_root(const fs::path &root) {
     auto has_game = [](const fs::path &d) {
         std::error_code ec;
+#ifdef _WIN32
+        return fs::exists(d / "pvz2.exe", ec);
+#else
         return fs::exists(d / "pvz2", ec) || fs::exists(d / "pvz2.AppImage", ec);
+#endif
     };
-    const fs::path root(extracted_dir);
-    if (has_game(root)) return root.string();
+    if (has_game(root)) return root;
     std::error_code ec;
     std::vector<fs::path> dirs;
     for (auto it = fs::directory_iterator(root, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
         if (it->is_directory(ec)) dirs.push_back(it->path());
     }
-    if (dirs.size() == 1 && has_game(dirs[0])) return dirs[0].string();
-    return std::string();
+    if (dirs.size() == 1 && has_game(dirs[0])) return dirs[0];
+    return fs::path();
 }
 
-bool install_package(const std::string &pkg_root, const std::string &game_dir, const std::string &appimage_path,
-                     std::string &log, std::string &err) {
+bool install_package(const fs::path &root, const fs::path &game, const fs::path &exe, std::string &log,
+                     std::string &err) {
     struct Item {
         fs::path src, dst;
         std::string rel;
     };
     std::error_code ec;
-    const fs::path root(pkg_root), game(game_dir);
     std::vector<Item> plan;
     for (auto it = fs::recursive_directory_iterator(root, ec); !ec && it != fs::recursive_directory_iterator();
          it.increment(ec)) {
         if (!it->is_regular_file(ec)) continue;
-        std::string rel = fs::relative(it->path(), root, ec).generic_string();
+        std::string rel = u8str(fs::relative(it->path(), root, ec));
         if (ec || is_protected(rel)) continue;
-        fs::path dst = (rel == "pvz2.AppImage" && !appimage_path.empty()) ? fs::path(appimage_path) : game / rel;
+        fs::path dst = (rel == "pvz2.AppImage" && !exe.empty()) ? exe : game / u8path(rel);
+        if (lower(rel) == "config.ini" && fs::exists(dst, ec)) continue;
         plan.push_back({it->path(), dst, rel});
     }
+#ifdef _WIN32
+    /* Copies of the program under another name (pvz2native.exe, or the one running) are kept in step. */
+    std::vector<std::string> copies = {"pvz2native.exe"};
+    if (exe.has_filename() && fs::equivalent(exe.parent_path(), game, ec)) copies.push_back(u8str(exe.filename()));
+    for (const std::string &name : copies) {
+        const bool planned = std::any_of(plan.begin(), plan.end(), [&](const Item &i) { return lower(i.rel) == lower(name); });
+        if (!planned && fs::exists(game / u8path(name), ec))
+            plan.push_back({root / "pvz2.exe", game / u8path(name), name});
+    }
+#endif
     if (plan.empty()) {
         err = "the package is empty";
         return false;
@@ -253,7 +313,7 @@ bool install_package(const std::string &pkg_root, const std::string &game_dir, c
     std::vector<fs::path> created;
     for (const Item &item : plan) {
         if (fs::exists(item.dst, ec)) {
-            fs::path b = backup / item.rel;
+            fs::path b = backup / u8path(item.rel);
             fs::create_directories(b.parent_path(), ec);
             if (!fs::copy_file(item.dst, b, fs::copy_options::overwrite_existing, ec)) {
                 fs::remove_all(backup, ec);
@@ -269,7 +329,7 @@ bool install_package(const std::string &pkg_root, const std::string &game_dir, c
 
     std::string failed;
     for (const Item &item : plan) {
-        const std::string leaf = lower(item.dst.filename().string());
+        const std::string leaf = lower(u8str(item.dst.filename()));
         const bool rules = leaf.rfind("presence_rules", 0) == 0 && leaf.size() > 4 &&
                            leaf.compare(leaf.size() - 4, 4, ".txt") == 0 && fs::exists(item.dst, ec);
         bool ok;
@@ -292,13 +352,13 @@ bool install_package(const std::string &pkg_root, const std::string &game_dir, c
         for (const auto &s : saved) {
             /* The file that failed (or one never reached) can still be locked but is unchanged. */
             if (same_contents(s.first, s.second)) continue;
-            if (!replace_file(s.first, s.second, is_executable_name(s.second.filename().string()))) restored = false;
+            if (!replace_file(s.first, s.second, is_executable_name(u8str(s.second.filename())))) restored = false;
         }
         for (const auto &c : created) fs::remove(c, ec);
         if (restored) fs::remove_all(backup, ec);
         err = "could not write " + failed + (restored ? "; the previous version was restored"
                                                       : "; some files could not be restored, a copy is in " +
-                                                            backup.string());
+                                                            u8str(backup));
         return false;
     }
     fs::remove_all(backup, ec);
@@ -306,6 +366,20 @@ bool install_package(const std::string &pkg_root, const std::string &game_dir, c
     return true;
 }
 
-}  // namespace pvz2_updater
-
+void remove_leftovers(const fs::path &game_dir) {
+#ifdef _WIN32
+    /* The previous run may still be closing. */
+    for (int i = 0; i < 20; ++i) {
+        bool left = false;
+        std::error_code ec, ig;
+        for (auto it = fs::directory_iterator(game_dir, ec); !ec && it != fs::directory_iterator(); it.increment(ec))
+            if (it->path().extension() == L".pvz2old" && !fs::remove(it->path(), ig)) left = true;
+        if (!left) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    }
+#else
+    (void)game_dir;
 #endif
+}
+
+}  // namespace pvz2_updater

@@ -28,6 +28,7 @@
 #include <pvz2native/presence.h>
 #include <pvz2native/version_select.h>
 #include <pvz2native/first_boot_wizard.h>
+#include <pvz2native/updater.h>
 #include <pvz2native/game/sandbox.h>
 
 #include <SDL.h>
@@ -3720,6 +3721,13 @@ void draw_pad_focus(void);
  * The wizard says what to show (pvz2_setup_get_view); this draws it and passes clicks back.
  * ======================================================================= */
 
+/* The updater's pages use the same panel (updater.h); the wizard and the updater are never up together. */
+static bool panel_up(void) { return g_setup_open || pvz2_updater_panel_open(); }
+static void panel_view(pvz2_setup_view *v) {
+	if (g_setup_open) pvz2_setup_get_view(v);
+	else pvz2_updater_get_view(v);
+}
+
 /* Paragraphs ('\n') word-wrapped to max_w at font size `mul`. */
 static std::vector<std::string> wrap_paragraphs(const char *text, float max_w, float mul, float win_w, float win_h) {
 	std::vector<std::string> out;
@@ -3830,7 +3838,7 @@ static void fill_rect(float x, float y, float w, float h, float r, float g, floa
 
 static void draw_setup(float win_w, float win_h) {
 	pvz2_setup_view v;
-	pvz2_setup_get_view(&v);
+	panel_view(&v);
 	const float s = ui_scale(win_w, win_h);
 	float px, py, pw, ph;
 	get_panel_rect(win_w, win_h, px, py, pw, ph);
@@ -3925,20 +3933,27 @@ static void draw_setup(float win_w, float win_h) {
 }
 
 static void setup_press(int i) {
-	if (pvz2_setup_is_busy()) return;
+	if (g_setup_open && pvz2_setup_is_busy()) return;
 	pvz2_setup_view v;
-	pvz2_setup_get_view(&v);
+	panel_view(&v);
 	if (i < 0 || i >= v.button_count) return;
+	if (!g_setup_open) refresh_ui_sfx_from_prefs();
 	play_sound(i == v.button_count - 1 && v.button_count > 1 ? g_snd_back : g_snd_confirm);
 	g_setup_pressed = -1;
 	g_setup_focus = 0;
-	pvz2_setup_press(i);
+	if (g_setup_open) pvz2_setup_press(i);
+	else pvz2_updater_press(i);
+}
+
+/* The button Escape and the controller's B stand for. */
+static int panel_escape_button(int buttons) {
+	return g_setup_open ? buttons - 1 : pvz2_updater_escape_button();
 }
 
 /* Mouse, keyboard and controller while the wizard is up. */
 static void handle_setup_event(const SDL_Event *e, float win_w, float win_h) {
 	pvz2_setup_view v;
-	pvz2_setup_get_view(&v);
+	panel_view(&v);
 	float bx[3], by[3], bw[3], bh[3];
 	const int nb = setup_button_rects(v, win_w, win_h, bx, by, bw, bh);
 	if (e->type == SDL_MOUSEMOTION) {
@@ -3958,14 +3973,14 @@ static void handle_setup_event(const SDL_Event *e, float win_w, float win_h) {
 	} else if (e->type == SDL_KEYDOWN) {
 		const SDL_Keycode k = e->key.keysym.sym;
 		if (k == SDLK_RETURN || k == SDLK_KP_ENTER) setup_press(g_pad_active ? g_setup_focus : 0);
-		else if (k == SDLK_ESCAPE && nb > 1) setup_press(nb - 1);
+		else if (k == SDLK_ESCAPE && nb > 1) setup_press(panel_escape_button(nb));
 		else if ((k == SDLK_LEFT || k == SDLK_a) && nb > 0) { g_pad_active = true; g_setup_focus = (g_setup_focus + nb - 1) % nb; }
 		else if ((k == SDLK_RIGHT || k == SDLK_d || k == SDLK_TAB) && nb > 0) { g_pad_active = true; g_setup_focus = (g_setup_focus + 1) % nb; }
 	} else if (e->type == SDL_CONTROLLERBUTTONDOWN) {
 		const int b = e->cbutton.button;
 		g_pad_active = true;
 		if (b == SDL_CONTROLLER_BUTTON_A) setup_press(g_setup_focus < nb ? g_setup_focus : 0);
-		else if (b == SDL_CONTROLLER_BUTTON_B && nb > 1) setup_press(nb - 1);
+		else if (b == SDL_CONTROLLER_BUTTON_B && nb > 1) setup_press(panel_escape_button(nb));
 		else if (b == SDL_CONTROLLER_BUTTON_DPAD_LEFT && nb > 0) g_setup_focus = (g_setup_focus + nb - 1) % nb;
 		else if (b == SDL_CONTROLLER_BUTTON_DPAD_RIGHT && nb > 0) g_setup_focus = (g_setup_focus + 1) % nb;
 	}
@@ -4003,10 +4018,10 @@ static void draw(SDL_Window *window) {
 		}
 	}
 	poll_setup_from_picker();
-	if (!g_open && !g_setup_open && !g_quit_confirm && !g_replay_prompt_open && g_toasts.empty()) return;
+	if (!g_open && !panel_up() && !g_quit_confirm && !g_replay_prompt_open && g_toasts.empty()) return;
 
 	/* Quit-confirm, replay prompt or a notification alone still needs resources + window pointer. */
-	if ((g_setup_open || g_quit_confirm || g_replay_prompt_open || !g_toasts.empty()) && !g_loaded) {
+	if ((panel_up() || g_quit_confirm || g_replay_prompt_open || !g_toasts.empty()) && !g_loaded) {
 		g_window = window;
 		int ww, hh;
 		SDL_GL_GetDrawableSize(window, &ww, &hh);
@@ -4047,7 +4062,7 @@ static void draw(SDL_Window *window) {
 	glPushMatrix(); glLoadIdentity();
 
 	/* --- dim overlay (once, whether settings and/or quit confirm; not for a notification alone) --- */
-	if (g_open || g_setup_open || g_quit_confirm || g_replay_prompt_open) {
+	if (g_open || panel_up() || g_quit_confirm || g_replay_prompt_open) {
 	glDisable(GL_TEXTURE_2D);
 	glColor4f(0, 0, 0, 0.5f);
 	glBegin(GL_QUADS);
@@ -4057,7 +4072,7 @@ static void draw(SDL_Window *window) {
 	glEnable(GL_TEXTURE_2D);
 	}
 
-	if (g_setup_open) {
+	if (panel_up()) {
 		draw_setup(win_w, win_h);
 	} else if (g_open) {
 		/* --- panel background --- */
@@ -4294,7 +4309,7 @@ static void handle_event(const SDL_Event *e) {
 	float win_w = (float)win_wi, win_h = (float)win_hi;
 
 	/* The setup wizard eats all input while it is up. */
-	if (g_setup_open) {
+	if (panel_up()) {
 		handle_setup_event(e, win_w, win_h);
 		return;
 	}
@@ -5170,7 +5185,7 @@ void draw_pad_focus(void) {
 }
 
 int pad_button(int button) {
-	if (g_setup_open) {
+	if (panel_up()) {
 		SDL_Event e{};
 		e.type = SDL_CONTROLLERBUTTONDOWN;
 		e.cbutton.button = (Uint8)button;
@@ -5293,6 +5308,12 @@ void config_screen_request_escape(void) {
 		achievements_screen_request_close();
 		return;
 	}
+	if (panel_up()) {
+		pvz2_setup_view v;
+		panel_view(&v);
+		if (v.button_count > 0) setup_press(panel_escape_button(v.button_count));
+		return;
+	}
 	if (g_quit_confirm) {
 		dismiss_quit_confirm();
 		return;
@@ -5327,13 +5348,13 @@ void config_screen_shutdown(void) {
 }
 
 int config_screen_is_open(void) {
-	return (g_open || g_open_requested || g_open_cloud_requested || g_quit_confirm || g_replay_prompt_open) ? 1 : 0;
+	return (g_open || panel_up() || g_open_requested || g_open_cloud_requested || g_quit_confirm || g_replay_prompt_open) ? 1 : 0;
 }
 
 void config_screen_handle_event(const SDL_Event *e) {
 	/* Achievements overlay is modal over settings: swallow all config input. */
 	if (achievements_screen_is_open()) return;
-	if (!g_open && !g_quit_confirm && !g_replay_prompt_open) return;
+	if (!g_open && !panel_up() && !g_quit_confirm && !g_replay_prompt_open) return;
 	/* Quit-confirm / replay prompt alone may not have a window yet; wait until draw assigns one. */
 	if (!g_window) return;
 	handle_event(e);
@@ -5363,6 +5384,11 @@ void config_screen_toast(const char *text) {
 int config_screen_has_toast(void) {
 	/* A finished background cloud upload/download reports here. */
 	if (pvz2_cloud_poll_result(g_cloud_status, sizeof(g_cloud_status))) toast_take_cloud_status();
+	pvz2_cloud_session_flush();
+	/* Kept until the game has loaded: nobody reads a notification over the loading bar. */
+	static bool s_loaded = false;
+	if (!s_loaded) s_loaded = pvz2_game_on_main_menu() || pvz2_game_on_world_map() || pvz2_game_is_in_level();
+	if (s_loaded && pvz2_cloud_session_take_notice()) toast_push(pvz2_cloud_session_expired_text(ui_locale()));
 	pvz2_invite_tick();
 	pvz2_discord_welcome_tick();
 	return g_toasts.empty() ? 0 : 1;
@@ -5373,7 +5399,7 @@ void config_screen_draw(SDL_Window *window) {
 	/* Hide settings while the achievements overlay is up; g_open stays true so
 	 * closing achievements restores this screen as it was. */
 	if (achievements_screen_is_open()) return;
-	if ((!g_open && !g_open_requested && !g_open_cloud_requested && !g_quit_confirm && !g_replay_prompt_open && g_toasts.empty()) ||
+	if ((!g_open && !panel_up() && !g_open_requested && !g_open_cloud_requested && !g_quit_confirm && !g_replay_prompt_open && g_toasts.empty()) ||
 		!window)
 		return;
 	draw(window);
@@ -5384,11 +5410,6 @@ void config_screen_play_exit_sound(void) {
 }
 
 void config_screen_play_achievement_unlock_sound(void) {
-	pvz2_cloud_session_flush();
-	/* Kept until the game has loaded: nobody reads a notification over the loading bar. */
-	static bool s_loaded = false;
-	if (!s_loaded) s_loaded = pvz2_game_on_main_menu() || pvz2_game_on_world_map() || pvz2_game_is_in_level();
-	if (s_loaded && pvz2_cloud_session_take_notice()) toast_push(pvz2_cloud_session_expired_text(ui_locale()));
 	refresh_ui_sfx_from_prefs();
 	play_sound(g_snd_achieve_unlock);
 }

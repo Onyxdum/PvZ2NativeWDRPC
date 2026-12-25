@@ -1,16 +1,28 @@
 #include <pvz2native/updater.h>
+#include <pvz2native/achievements.h>
 #include <pvz2native/config.h>
 #include <pvz2native/config_screen.h>
+#include <pvz2native/credits_screen.h>
+#include <pvz2native/friends_screen.h>
+#include <pvz2native/game/sandbox.h>
 #include <pvz2native/host_assets.h>
 #include <pvz2native/host_paths.h>
+#include <pvz2native/input/input_queue.h>
 #include <pvz2native/log.h>
+
+#include "updater_install.h"
 
 #include <SDL.h>
 
+#include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -20,31 +32,26 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <wininet.h>
-#include <shellapi.h>
 #else
-#include <atomic>
-#include <filesystem>
+#include <signal.h>
+#include <sys/prctl.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 #include <unistd.h>
-#include "updater_install.h"
 #endif
 
-/* In-game updater.
+namespace fs = std::filesystem;
+
+/* In-game updater, the same on Windows and Linux.
  *
  * At startup a worker thread reads the latest GitHub release (or the feed named by the
  * PVZ2_UPDATE_FEED environment variable: an http(s) URL, a file:// URL or a plain path to a
  * release JSON -- used to test an update without publishing one). When the release is newer
- * than this build and the player has not skipped it:
- *   - Windows: a dialog shows the version and the release notes, with Update / Skip / Not now.
- *     Update writes a PowerShell installer to %TEMP%, starts it and closes the game the same
- *     way the window's X does (saves and the cloud upload run as usual). The installer waits
- *     for the game to exit, downloads the Windows zip with progress, checks its size and
- *     SHA-256 against the release, backs up every file it replaces, merges config.ini and the
- *     presence rules, and puts everything back if any file cannot be written. Whatever
- *     happens, the game is opened again at the end.
- *   - Linux: the same dialog (an SDL message box). Update downloads the right zip (loose binary or
- *     AppImage) in the background while the player keeps playing, checks its SHA-256, and installs
- *     it when the game is closed (updater_install.cpp: backup, merge, rollback), then reopens it. */
+ * than this build and the player has not skipped it, the settings panel offers it on the main
+ * menu, with its notes (the setup wizard's look: config_screen.cpp draws pvz2_updater_get_view).
+ * Update downloads the right zip in the background with a progress bar, checks its size and
+ * SHA-256 and unzips it into <game>/.pvz2_update. It is installed when the game closes
+ * (updater_install.cpp: backup, merge of the presence rules, rollback), which then opens again. */
 
 namespace {
 
@@ -294,13 +301,22 @@ std::string data_dir() {
     return dir;
 }
 
+/* fopen for UTF-8 paths. */
+FILE *open_u8(const std::string &path, const char *mode) {
+#ifdef _WIN32
+    return _wfopen(pvz2_updater::u8path(path).c_str(), std::wstring(mode, mode + strlen(mode)).c_str());
+#else
+    return fopen(path.c_str(), mode);
+#endif
+}
+
 std::string skip_file_path() {
     return data_dir() + "userdata/updater_skipped_version.txt";
 }
 
 std::string read_skipped_version() {
     std::string out;
-    if (FILE *f = fopen(skip_file_path().c_str(), "rb")) {
+    if (FILE *f = open_u8(skip_file_path(), "rb")) {
         char buf[128] = {0};
         size_t n = fread(buf, 1, sizeof(buf) - 1, f);
         fclose(f);
@@ -312,13 +328,9 @@ std::string read_skipped_version() {
 
 void write_skipped_version(const std::string &tag) {
     std::string dir = data_dir() + "userdata";
-#ifdef _WIN32
-    CreateDirectoryA(dir.c_str(), nullptr);
-#else
-    std::string mk = "mkdir -p '" + dir + "'";
-    (void)!system(mk.c_str());
-#endif
-    if (FILE *f = fopen(skip_file_path().c_str(), "wb")) {
+    std::error_code ec;
+    fs::create_directories(pvz2_updater::u8path(dir), ec);
+    if (FILE *f = open_u8(skip_file_path(), "wb")) {
         fwrite(tag.data(), 1, tag.size(), f);
         fclose(f);
     }
@@ -331,7 +343,7 @@ bool read_local_file(std::string path, std::string &out) {
         if (path.size() > 2 && path[0] == '/' && path[2] == ':') path = path.substr(1);
 #endif
     }
-    FILE *f = fopen(path.c_str(), "rb");
+    FILE *f = open_u8(path, "rb");
     if (!f) return false;
     char buf[8192];
     size_t n;
@@ -357,12 +369,21 @@ std::string release_highlights(const std::string &body, bool spanish) {
 
     auto clean = [](std::string s) {
         std::string out;
+        /* [text](link) -> text */
+        for (size_t a = 0; (a = s.find('[', a)) != std::string::npos;) {
+            const size_t m = s.find("](", a), e = m == std::string::npos ? m : s.find(')', m);
+            if (e == std::string::npos) break;
+            s = s.substr(0, a) + s.substr(a + 1, m - a - 1) + s.substr(e + 1);
+        }
         for (size_t i = 0; i < s.size(); ++i) {
             if (s[i] == '*' || s[i] == '`' || (s[i] == '_' && (i == 0 || s[i - 1] == ' '))) continue;
             out.push_back(s[i]);
         }
         while (!out.empty() && (out.back() == ':' || out.back() == ' ')) out.pop_back();
-        if (out.size() > 90) out = out.substr(0, 87) + "...";
+        if (out.size() > 170) {
+            const size_t sp = out.rfind(' ', 165); /* at a word: never inside a UTF-8 letter */
+            out = out.substr(0, sp == std::string::npos ? 0 : sp) + "...";
+        }
         return out;
     };
 
@@ -379,11 +400,11 @@ std::string release_highlights(const std::string &body, bool spanish) {
     std::string out;
     int count = 0;
     if (start < lines.size()) {
-        for (size_t i = start; i < lines.size() && count < 8; ++i) {
+        for (size_t i = start; i < lines.size() && count < 6 && out.size() < 620; ++i) {
             const std::string &l = lines[i];
             if (l.rfind("#", 0) == 0 || l.rfind("---", 0) == 0) break;
             if (l.rfind("- ", 0) == 0 || l.rfind("* ", 0) == 0) {
-                out += "\xE2\x80\xA2 " + clean(l.substr(2)) + "\n";
+                out += "- " + clean(l.substr(2)) + "\n";
                 ++count;
             }
         }
@@ -531,828 +552,435 @@ void queue_toast(const std::string &text) {
     g_pending_toast = text;
 }
 
+/* --- Texts ------------------------------------------------------------------------------ */
+
+const char *L6(const char *en, const char *es, const char *fr, const char *de, const char *pt, const char *it) {
+    const pvz2_config_t *cfg = pvz2_config();
+    const std::string l = cfg ? lower(std::string(cfg->user_locale).substr(0, 2)) : std::string();
+    return l == "es" ? es : l == "fr" ? fr : l == "de" ? de : l == "pt" ? pt : l == "it" ? it : en;
+}
+
+/* `fmt` with its "%s" replaced. */
+std::string with(const char *fmt, const std::string &a) {
+    std::string s(fmt);
+    const size_t p = s.find("%s");
+    if (p != std::string::npos) s.replace(p, 2, a);
+    return s;
+}
+
+/* --- Download ----------------------------------------------------------------------------- */
+
+struct Sha256 {
+    std::uint32_t h[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+    unsigned char buf[64];
+    std::uint64_t total = 0;
+
+    void block(const unsigned char *p) {
+        static const std::uint32_t k[64] = {
+            0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+            0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+            0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+            0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+            0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+            0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+            0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+            0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
+        auto rot = [](std::uint32_t x, int n) { return (x >> n) | (x << (32 - n)); };
+        std::uint32_t w[64];
+        for (int i = 0; i < 16; ++i)
+            w[i] = (std::uint32_t)p[i * 4] << 24 | (std::uint32_t)p[i * 4 + 1] << 16 | (std::uint32_t)p[i * 4 + 2] << 8 | p[i * 4 + 3];
+        for (int i = 16; i < 64; ++i)
+            w[i] = w[i - 16] + (rot(w[i - 15], 7) ^ rot(w[i - 15], 18) ^ (w[i - 15] >> 3)) + w[i - 7] +
+                   (rot(w[i - 2], 17) ^ rot(w[i - 2], 19) ^ (w[i - 2] >> 10));
+        std::uint32_t v[8];
+        memcpy(v, h, sizeof(v));
+        for (int i = 0; i < 64; ++i) {
+            const std::uint32_t t1 = v[7] + (rot(v[4], 6) ^ rot(v[4], 11) ^ rot(v[4], 25)) +
+                                     ((v[4] & v[5]) ^ (~v[4] & v[6])) + k[i] + w[i];
+            const std::uint32_t t2 = (rot(v[0], 2) ^ rot(v[0], 13) ^ rot(v[0], 22)) +
+                                     ((v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]));
+            memmove(v + 1, v, 7 * sizeof(v[0]));
+            v[4] += t1;
+            v[0] = t1 + t2;
+        }
+        for (int i = 0; i < 8; ++i) h[i] += v[i];
+    }
+    void add(const unsigned char *p, size_t n) {
+        while (n > 0) {
+            const size_t at = (size_t)(total & 63), take = std::min(n, (size_t)64 - at);
+            memcpy(buf + at, p, take);
+            total += take;
+            p += take;
+            n -= take;
+            if ((total & 63) == 0) block(buf);
+        }
+    }
+    std::string hex() {
+        const std::uint64_t bits = total * 8;
+        unsigned char pad[72] = {0x80};
+        const size_t n = 1 + (size_t)((119 - (total & 63)) & 63);
+        for (int i = 0; i < 8; ++i) pad[n + i] = (unsigned char)(bits >> (56 - 8 * i));
+        add(pad, n + 8);
+        char out[65];
+        for (int i = 0; i < 8; ++i) snprintf(out + i * 8, 9, "%08x", h[i]);
+        return out;
+    }
+};
+
+std::string sha256_of(const fs::path &path) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return std::string();
+    Sha256 sha;
+    std::vector<char> buf(1 << 18);
+    while (f) {
+        f.read(buf.data(), (std::streamsize)buf.size());
+        sha.add((const unsigned char *)buf.data(), (size_t)f.gcount());
+    }
+    return sha.hex();
+}
+
+std::atomic<bool> g_cancel{false};
+std::atomic<long long> g_done{0}, g_total{0};
+
 #ifdef _WIN32
-
-/* --- Windows installer ------------------------------------------------------------- */
-
-const char kUpdaterPs1Script[] = R"ps1(
-param(
-    [string]$DownloadUrl,
-    [string]$GameDir,
-    [string]$TargetExe = "pvz2.exe",
-    [long]$ExpectedSize = 0,
-    [string]$ExpectedSha256 = "",
-    [int]$GamePid = 0,
-    [string]$NewVersion = ""
-)
-
-$ErrorActionPreference = "Stop"
-$Host.UI.RawUI.WindowTitle = "Actualizador de PvZ2Native"
-$self = $MyInvocation.MyCommand.Path
-$work = Join-Path $env:TEMP ("pvz2_update_" + [guid]::NewGuid().ToString("N"))
-$backup = Join-Path $GameDir "pvz2_update_backup"
-$backedUp = New-Object System.Collections.Generic.List[string]
-$created = New-Object System.Collections.Generic.List[string]
-
-function Say([string]$text, [string]$color = "Gray") { Write-Host $text -ForegroundColor $color }
-
-function Remove-Self {
-    if ($self -and (Test-Path $self)) {
-        Start-Process cmd.exe -ArgumentList "/c ping 127.0.0.1 -n 3 >nul & del `"$self`"" -WindowStyle Hidden
-    }
-}
-
-function Remove-Work {
-    if (Test-Path $work) { Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue }
-}
-
-function Start-Game {
-    $exe = Join-Path $GameDir $TargetExe
-    if (!(Test-Path $exe)) { $exe = Join-Path $GameDir "pvz2.exe" }
-    if (Test-Path $exe) { Start-Process -FilePath $exe -WorkingDirectory $GameDir }
-}
-
-function Stop-WithError([string]$message, [string]$state) {
-    Say ""
-    Say "[ERROR] $message" Red
-    Say $state Yellow
-    Say "Puedes descargar la version nueva a mano desde la pagina de releases de GitHub." Yellow
-    try { Stop-Transcript | Out-Null } catch {}
-    Say ""
-    Read-Host "Pulsa Enter para volver a abrir el juego" | Out-Null
-    Remove-Work
-    Start-Game
-    Remove-Self
-    exit 1
-}
-
-function Copy-WithRetry([string]$from, [string]$to) {
-    $parent = Split-Path -Parent $to
-    if ($parent -and !(Test-Path $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
-    for ($attempt = 1; $attempt -le 12; $attempt++) {
-        try {
-            Copy-Item -LiteralPath $from -Destination $to -Force
-            return $true
-        } catch {
-            Start-Sleep -Milliseconds 500
-        }
-    }
-    return $false
-}
-
-function Restore-Backup {
-    $ok = $true
-    foreach ($rel in $backedUp) {
-        $saved = Join-Path $backup $rel
-        $live = Join-Path $GameDir $rel
-        # The file that failed (or one never reached) can still be locked but is unchanged.
-        $same = $false
-        try { $same = (Get-FileHash -LiteralPath $saved).Hash -eq (Get-FileHash -LiteralPath $live).Hash } catch {}
-        if ($same) { continue }
-        if (!(Copy-WithRetry $saved $live)) {
-            Say "  No se pudo restaurar $rel" Red
-            $ok = $false
-        }
-    }
-    foreach ($rel in $created) {
-        Remove-Item -LiteralPath (Join-Path $GameDir $rel) -Force -ErrorAction SilentlyContinue
-    }
-    return $ok
-}
-
-Say "========================================================" Green
-Say "   PvZ2Native - Actualizador automatico $NewVersion" Green
-Say "========================================================" Green
-Say ""
-
-try { Start-Transcript -Path (Join-Path $GameDir "pvz2_updater.log") -Force | Out-Null } catch {}
-
-# 1. Wait for the game to close by itself (it saves and uploads to the cloud on exit).
-if ($GamePid -gt 0) {
-    $proc = Get-Process -Id $GamePid -ErrorAction SilentlyContinue
-    if ($proc) {
-        Say "Esperando a que el juego se cierre (guardando tu partida)..." Yellow
-        if (!$proc.WaitForExit(180000)) {
-            Say "[ERROR] El juego sigue abierto despues de 3 minutos. Cierralo y vuelve a aceptar la actualizacion al abrirlo." Red
-            try { Stop-Transcript | Out-Null } catch {}
-            Read-Host "Pulsa Enter para salir" | Out-Null
-            Remove-Self
-            exit 1
-        }
-    }
-}
-Start-Sleep -Milliseconds 700
-
-$unchanged = "No se ha cambiado nada: tu instalacion sigue como estaba."
-
-try {
-    $probe = Join-Path $GameDir "pvz2_update_probe.tmp"
-    [System.IO.File]::WriteAllText($probe, "x")
-    Remove-Item -LiteralPath $probe -Force
-} catch {
-    Stop-WithError "No se puede escribir en la carpeta del juego ($GameDir). Prueba a mover el juego fuera de 'Archivos de programa' o a ejecutarlo como administrador." $unchanged
-}
-
-# 2. Download with progress.
-New-Item -ItemType Directory -Path $work -Force | Out-Null
-$zipFile = Join-Path $work "update.zip"
-Say "Descargando $NewVersion..." Cyan
-try {
-    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    $req = [System.Net.WebRequest]::Create($DownloadUrl)
-    if ($req -is [System.Net.HttpWebRequest]) {
-        $req.UserAgent = "PvZ2Native-Updater"
-        $req.Timeout = 30000
-        $req.ReadWriteTimeout = 60000
-    }
-    $resp = $req.GetResponse()
-    $total = $resp.ContentLength
-    if ($total -le 0) { $total = $ExpectedSize }
-    $in = $resp.GetResponseStream()
-    $out = [System.IO.File]::Create($zipFile)
-    try {
-        $buf = New-Object byte[] 262144
-        $done = 0L
-        $shown = -1
-        while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
-            $out.Write($buf, 0, $n)
-            $done += $n
-            if ($total -gt 0) {
-                $pct = [int][math]::Floor(($done * 100.0) / $total)
-                if ($pct -ne $shown) {
-                    $shown = $pct
-                    Write-Host -NoNewline ("`r  {0,3}%   {1:N1} / {2:N1} MB   " -f $pct, ($done / 1MB), ($total / 1MB))
-                }
+bool download_file(const std::string &url, const fs::path &to) {
+    HINTERNET net = InternetOpenA("PvZ2Native-Updater", INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
+    if (!net) return false;
+    DWORD ms = 30000;
+    InternetSetOptionA(net, INTERNET_OPTION_CONNECT_TIMEOUT, &ms, sizeof(ms));
+    InternetSetOptionA(net, INTERNET_OPTION_SEND_TIMEOUT, &ms, sizeof(ms));
+    InternetSetOptionA(net, INTERNET_OPTION_RECEIVE_TIMEOUT, &ms, sizeof(ms));
+    DWORD flags = INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_NO_COOKIES;
+    if (url.rfind("https://", 0) == 0) flags |= INTERNET_FLAG_SECURE;
+    bool ok = false;
+    if (HINTERNET req = InternetOpenUrlA(net, url.c_str(), NULL, 0, flags, 0)) {
+        DWORD status = 0, len = sizeof(status);
+        HttpQueryInfoA(req, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &status, &len, NULL);
+        std::ofstream f(to, std::ios::binary | std::ios::trunc);
+        std::vector<char> buf(1 << 18);
+        DWORD got = 0;
+        ok = status == 200 && (bool)f;
+        while (ok && !g_cancel) {
+            if (!InternetReadFile(req, buf.data(), (DWORD)buf.size(), &got)) {
+                ok = false;
+                break;
             }
+            if (got == 0) break;
+            f.write(buf.data(), (std::streamsize)got);
+            ok = (bool)f;
+            g_done += got;
         }
-        Write-Host ""
-    } finally {
-        $out.Close()
-        $in.Close()
-        $resp.Close()
-    }
-} catch {
-    Stop-WithError "No se pudo descargar la actualizacion: $($_.Exception.Message)" $unchanged
-}
-
-# 3. Integrity: size and SHA-256 published with the release.
-$size = (Get-Item -LiteralPath $zipFile).Length
-if ($ExpectedSize -gt 0 -and $size -ne $ExpectedSize) {
-    Stop-WithError "La descarga esta incompleta ($size de $ExpectedSize bytes)." $unchanged
-}
-if ($ExpectedSha256) {
-    $hash = (Get-FileHash -LiteralPath $zipFile -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($hash -ne $ExpectedSha256.ToLowerInvariant()) {
-        Stop-WithError "La descarga esta danada (el SHA-256 no coincide con el de GitHub)." $unchanged
-    }
-    Say "  Descarga comprobada (tamano y SHA-256 correctos)." DarkGray
-} else {
-    Say "  El release no publica SHA-256; solo se comprueba el tamano." DarkGray
-}
-
-# 4. Extract to the temp folder.
-Say "Descomprimiendo..." Cyan
-$tmpDir = Join-Path $work "files"
-try {
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    [System.IO.Compression.ZipFile]::ExtractToDirectory($zipFile, $tmpDir)
-} catch {
-    Stop-WithError "El archivo descargado no se puede descomprimir: $($_.Exception.Message)" $unchanged
-}
-
-$src = $tmpDir
-if (!(Test-Path (Join-Path $src "pvz2.exe"))) {
-    $dirs = @(Get-ChildItem -LiteralPath $src -Directory)
-    if ($dirs.Count -eq 1 -and (Test-Path (Join-Path $dirs[0].FullName "pvz2.exe"))) {
-        $src = $dirs[0].FullName
+        f.close();
+        ok = ok && (bool)f;
+        if (!ok) pvz2_log("[updater] download stopped: HTTP %lu, error %lu", status, GetLastError());
+        InternetCloseHandle(req);
     } else {
-        Stop-WithError "El paquete descargado no contiene pvz2.exe." $unchanged
+        pvz2_log("[updater] no connection for the download (error %lu)", GetLastError());
     }
+    InternetCloseHandle(net);
+    return ok && !g_cancel;
 }
-
-# --- Merges for the player's own files ---
-
-function Merge-PresenceRules([string]$destFile, [string]$srcFile) {
-    $userLines = @(Get-Content -LiteralPath $destFile -Encoding UTF8)
-    $newLines = @(Get-Content -LiteralPath $srcFile -Encoding UTF8)
-
-    $userPatterns = New-Object 'System.Collections.Generic.HashSet[string]'
-    foreach ($line in $userLines) {
-        $trimmed = $line.Trim()
-        if ($trimmed.Length -eq 0 -or $trimmed.StartsWith(';') -or $trimmed.StartsWith('#')) { continue }
-        $pattern = $trimmed.Split('|', 2)[0].Trim().ToLowerInvariant()
-        if ($pattern.Length -gt 0) { [void]$userPatterns.Add($pattern) }
+#else
+bool download_file(const std::string &url, const fs::path &to) {
+    const std::string out = to.string();
+    const char *argv[] = {"curl", "-fsSL", "--retry", "2", "--connect-timeout", "20", "-m", "1800",
+                          "-A", "PvZ2Native-Updater", "-o", out.c_str(), "--", url.c_str(), nullptr};
+    const pid_t pid = fork();
+    if (pid < 0) return false;
+    if (pid == 0) {
+        prctl(PR_SET_PDEATHSIG, SIGTERM); /* no download left running when the game closes */
+        execvp("curl", (char *const *)argv);
+        _exit(127);
     }
-
-    $rulesToAdd = New-Object System.Collections.Generic.List[string]
-    $pendingComments = New-Object System.Collections.Generic.List[string]
-    foreach ($line in $newLines) {
-        $trimmed = $line.Trim()
-        if ($trimmed.Length -eq 0) {
-            if ($pendingComments.Count -gt 0) { $pendingComments.Add($line) }
-            continue
+    int st = 0;
+    while (waitpid(pid, &st, WNOHANG) == 0) {
+        std::error_code ec;
+        const auto n = fs::file_size(to, ec);
+        if (!ec) g_done = (long long)n;
+        if (g_cancel) {
+            kill(pid, SIGTERM);
+            waitpid(pid, &st, 0);
+            return false;
         }
-        if ($trimmed.StartsWith(';') -or $trimmed.StartsWith('#')) {
-            $pendingComments.Add($line)
-            continue
-        }
-        $pattern = $trimmed.Split('|', 2)[0].Trim().ToLowerInvariant()
-        if ($pattern.Length -gt 0 -and !$userPatterns.Contains($pattern)) {
-            foreach ($c in $pendingComments) { $rulesToAdd.Add($c) }
-            $pendingComments.Clear()
-            $rulesToAdd.Add($line)
-            [void]$userPatterns.Add($pattern)
-        } else {
-            $pendingComments.Clear()
-        }
+        SDL_Delay(100);
     }
+    if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+        pvz2_log("[updater] download stopped: curl exit %d", WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+        return false;
+    }
+    return true;
+}
+#endif
 
-    if ($rulesToAdd.Count -gt 0) {
-        $merged = New-Object System.Collections.Generic.List[string]
-        foreach ($l in $userLines) { $merged.Add($l) }
-        $merged.Add("")
-        $merged.Add("; --- [ACTUALIZACION: Reglas nuevas anadidas automaticamente] ---")
-        foreach ($r in $rulesToAdd) { $merged.Add($r) }
-        [System.IO.File]::WriteAllLines($destFile, $merged, (New-Object System.Text.UTF8Encoding($false)))
-        Say "  [Fusion] $($rulesToAdd.Count) regla(s) nueva(s) en $(Split-Path -Leaf $destFile) (tus reglas se conservan)." Green
-    } else {
-        Say "  [OK] $(Split-Path -Leaf $destFile) al dia (tus reglas se conservan)." DarkGray
-    }
+/* --- State ---------------------------------------------------------------------------------- */
+
+enum class Page { None, Offer, Downloading, Ready, Failed };
+
+std::mutex g_mutex;                /* everything below, except the atomics */
+Page g_page = Page::None;          /* what the panel shows now */
+Page g_waiting = Page::None;       /* to be shown once the player is on the main menu */
+Release g_release;
+std::string g_reason;              /* why the download failed */
+struct Staged {
+    fs::path root, game, work;
+    std::string tag;
+} g_staged;
+std::atomic<int> g_stage{0};       /* 0 nothing, 1 downloading, 2 ready to install at exit, 3 installing */
+
+fs::path game_dir() {
+    const std::string d = data_dir();
+    return d.empty() ? fs::path(".") : pvz2_updater::u8path(d);
 }
 
-function Merge-IniConfig([string]$destFile, [string]$srcFile) {
-    $userLines = @(Get-Content -LiteralPath $destFile -Encoding UTF8)
-    $newLines = @(Get-Content -LiteralPath $srcFile -Encoding UTF8)
-
-    $userSections = @{}
-    $currentSec = ""
-    foreach ($line in $userLines) {
-        $trimmed = $line.Trim()
-        if ($trimmed.StartsWith('[') -and $trimmed.EndsWith(']')) {
-            $currentSec = $trimmed.Substring(1, $trimmed.Length - 2).Trim().ToLowerInvariant()
-            if (!$userSections.ContainsKey($currentSec)) {
-                $userSections[$currentSec] = New-Object 'System.Collections.Generic.HashSet[string]'
-            }
-        } elseif ($currentSec -ne "" -and $trimmed -match '^([^=;#]+)=') {
-            [void]$userSections[$currentSec].Add($matches[1].Trim().ToLowerInvariant())
-        }
-    }
-
-    $additions = New-Object System.Collections.Generic.List[string]
-    $curReleaseSec = ""
-    $pendingComments = New-Object System.Collections.Generic.List[string]
-    $added = 0
-    foreach ($line in $newLines) {
-        $trimmed = $line.Trim()
-        if ($trimmed.StartsWith('[') -and $trimmed.EndsWith(']')) {
-            $curReleaseSec = $trimmed.Substring(1, $trimmed.Length - 2).Trim().ToLowerInvariant()
-            $pendingComments.Clear()
-            continue
-        }
-        if ($trimmed.Length -eq 0) { continue }
-        if ($trimmed.StartsWith(';') -or $trimmed.StartsWith('#')) {
-            $pendingComments.Add($line)
-            continue
-        }
-        if ($curReleaseSec -ne "" -and $trimmed -match '^([^=]+)=') {
-            $key = $matches[1].Trim().ToLowerInvariant()
-            $alreadyHas = $userSections.ContainsKey($curReleaseSec) -and $userSections[$curReleaseSec].Contains($key)
-            if (!$alreadyHas) {
-                if ($additions.Count -eq 0) {
-                    $additions.Add("")
-                    $additions.Add("; --- [NUEVOS AJUSTES ANADIDOS TRAS LA ACTUALIZACION] ---")
-                }
-                $additions.Add("")
-                $additions.Add("[$curReleaseSec]")
-                foreach ($c in $pendingComments) { $additions.Add($c) }
-                $additions.Add($line)
-                $added++
-                if (!$userSections.ContainsKey($curReleaseSec)) {
-                    $userSections[$curReleaseSec] = New-Object 'System.Collections.Generic.HashSet[string]'
-                }
-                [void]$userSections[$curReleaseSec].Add($key)
-            }
-            $pendingComments.Clear()
-        }
-    }
-
-    if ($added -gt 0) {
-        $merged = New-Object System.Collections.Generic.List[string]
-        foreach ($l in $userLines) { $merged.Add($l) }
-        foreach ($a in $additions) { $merged.Add($a) }
-        [System.IO.File]::WriteAllLines($destFile, $merged, (New-Object System.Text.UTF8Encoding($false)))
-        Say "  [Fusion] $added opcion(es) nueva(s) en config.ini (tus ajustes se conservan)." Green
-    } else {
-        Say "  [OK] config.ini al dia (tus ajustes se conservan)." DarkGray
-    }
-}
-
-# 5. What gets installed. Saves, the game data and custom files are never touched.
-$plan = New-Object System.Collections.Generic.List[object]
-Get-ChildItem -LiteralPath $src -Recurse -File | ForEach-Object {
-    $rel = $_.FullName.Substring($src.Length).TrimStart('\')
-    if ($rel -like 'userdata\*' -or $rel -ieq 'userdata' -or $rel -like 'versions\*' -or $rel -ieq 'versions' -or
-        $rel -like 'pvz2_migration_backup\*' -or $rel -like '*.obb' -or
-        $rel -ieq 'libPVZ2.so' -or $rel -like '*custom*' -or $rel -like 'pvz2_update_backup\*') {
-        return
-    }
-    $plan.Add([pscustomobject]@{ Src = $_.FullName; Rel = $rel })
-}
-# A copy named pvz2native.exe (older installs / shortcuts) is kept in step with pvz2.exe.
-if ((Test-Path (Join-Path $GameDir "pvz2native.exe")) -and !(Test-Path (Join-Path $src "pvz2native.exe"))) {
-    $plan.Add([pscustomobject]@{ Src = (Join-Path $src "pvz2.exe"); Rel = "pvz2native.exe" })
-}
-
-# 6. Back up every file that will change.
-Say "Guardando copia de seguridad de los archivos actuales..." Cyan
-if (Test-Path $backup) { Remove-Item -Recurse -Force $backup -ErrorAction SilentlyContinue }
-foreach ($item in $plan) {
-    $dest = Join-Path $GameDir $item.Rel
-    if (Test-Path -LiteralPath $dest) {
-        if (!(Copy-WithRetry $dest (Join-Path $backup $item.Rel))) {
-            Remove-Item -Recurse -Force $backup -ErrorAction SilentlyContinue
-            Stop-WithError "No se pudo hacer la copia de seguridad de $($item.Rel)." $unchanged
-        }
-        $backedUp.Add($item.Rel)
-    } else {
-        $created.Add($item.Rel)
-    }
-}
-
-# 7. Install; on any failure put the backup back.
-Say "Instalando..." Cyan
-$failed = $null
-foreach ($item in $plan) {
-    $dest = Join-Path $GameDir $item.Rel
-    $leaf = Split-Path -Leaf $item.Rel
-    try {
-        if ($item.Rel -ieq 'config.ini' -and $backedUp.Contains($item.Rel)) {
-            Copy-Item -LiteralPath $dest -Destination "$dest.bak" -Force
-            Merge-IniConfig $dest $item.Src
-        } elseif ($leaf -like 'presence_rules*.txt' -and $backedUp.Contains($item.Rel)) {
-            Copy-Item -LiteralPath $dest -Destination "$dest.bak" -Force
-            Merge-PresenceRules $dest $item.Src
-        } elseif (!(Copy-WithRetry $item.Src $dest)) {
-            $failed = "$($item.Rel) (archivo bloqueado o en uso)"
-        }
-    } catch {
-        $failed = "$($item.Rel): $($_.Exception.Message)"
-    }
-    if ($failed) { break }
-}
-
-if ($failed) {
-    Say "  Fallo al instalar $failed. Restaurando la version anterior..." Red
-    if (Restore-Backup) {
-        Remove-Item -Recurse -Force $backup -ErrorAction SilentlyContinue
-        Stop-WithError "No se pudo instalar $failed." "Se ha restaurado la version anterior: el juego sigue como estaba."
-    }
-    Stop-WithError "No se pudo instalar $failed." "Algunos archivos no se pudieron restaurar; hay una copia completa en $backup (copiala encima de la carpeta del juego)."
-}
-
-Remove-Item -Recurse -Force $backup -ErrorAction SilentlyContinue
-Remove-Work
-
-Say ""
-Say "========================================================" Green
-Say "   Actualizacion a $NewVersion completada. Abriendo el juego..." Green
-Say "========================================================" Green
-try { Stop-Transcript | Out-Null } catch {}
-Start-Sleep -Seconds 2
-Start-Game
-Remove-Self
-)ps1";
-
-std::wstring widen(const std::string &s) {
-    if (s.empty()) return std::wstring();
-    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
-    std::wstring w((size_t)n, L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), &w[0], n);
-    return w;
-}
-
-/* Renames the Yes / No / Cancel buttons of the next message box on this thread. */
-HHOOK g_box_hook = nullptr;
-const wchar_t *g_box_labels[3];
-
-LRESULT CALLBACK box_hook_proc(int code, WPARAM wparam, LPARAM lparam) {
-    if (code == HCBT_ACTIVATE) {
-        HWND box = (HWND)wparam;
-        SetDlgItemTextW(box, IDYES, g_box_labels[0]);
-        SetDlgItemTextW(box, IDNO, g_box_labels[1]);
-        SetDlgItemTextW(box, IDCANCEL, g_box_labels[2]);
-        UnhookWindowsHookEx(g_box_hook);
-        g_box_hook = nullptr;
-        return 0;
-    }
-    return CallNextHookEx(g_box_hook, code, wparam, lparam);
-}
-
-enum class Choice { Update, Skip, Later };
-
-Choice ask_player(const Release &rel, bool spanish) {
-    std::string notes = release_highlights(rel.body, spanish);
-    std::string text;
-    if (spanish) {
-        text = "Hay una nueva versi\xC3\xB3n de PvZ2Native: " + rel.tag + " (tienes " PVZ2NATIVE_APP_VERSION ").\n\n";
-        if (!notes.empty()) text += "Novedades:\n" + notes + "\n";
-        text += "Actualizar cierra el juego (guardando tu partida), instala la nueva versi\xC3\xB3n y lo vuelve "
-                "a abrir. Tus partidas, config.ini y reglas de presencia se conservan.\n\n"
-                "Omitir: no volver a avisar de esta versi\xC3\xB3n.";
-        g_box_labels[0] = L"Actualizar";
-        g_box_labels[1] = L"Omitir";
-        g_box_labels[2] = L"Ahora no";
-    } else {
-        text = "A new version of PvZ2Native is available: " + rel.tag + " (you have " PVZ2NATIVE_APP_VERSION ").\n\n";
-        if (!notes.empty()) text += "What's new:\n" + notes + "\n";
-        text += "Update closes the game (your progress is saved), installs the new version and opens it again. "
-                "Your saves, config.ini and presence rules are kept.\n\n"
-                "Skip: don't remind me about this version.";
-        g_box_labels[0] = L"Update";
-        g_box_labels[1] = L"Skip";
-        g_box_labels[2] = L"Not now";
-    }
-
-    g_box_hook = SetWindowsHookExW(WH_CBT, box_hook_proc, nullptr, GetCurrentThreadId());
-    int btn = MessageBoxW(NULL, widen(text).c_str(), L"Plants vs. Zombies 2",
-                          MB_YESNOCANCEL | MB_ICONINFORMATION | MB_DEFBUTTON1 | MB_TOPMOST | MB_SETFOREGROUND);
-    if (g_box_hook) {
-        UnhookWindowsHookEx(g_box_hook);
-        g_box_hook = nullptr;
-    }
-    if (btn == IDYES) return Choice::Update;
-    if (btn == IDNO) return Choice::Skip;
-    return Choice::Later;
-}
-
-void open_page(const std::string &url) {
-    ShellExecuteW(NULL, L"open", widen(url).c_str(), NULL, NULL, SW_SHOWNORMAL);
+/* The program to start again: the AppImage, or the binary that is running. */
+fs::path running_exe() {
+#ifdef _WIN32
+    std::vector<wchar_t> buf(32768, L'\0');
+    GetModuleFileNameW(NULL, buf.data(), (DWORD)buf.size() - 1);
+    return fs::path(buf.data());
+#else
+    const char *ai = getenv("APPIMAGE");
+    return (ai && *ai) ? fs::path(ai) : game_dir() / "pvz2";
+#endif
 }
 
 const Asset *pick_asset(const Release &rel) {
-    for (const Asset &a : rel.assets) {
-        std::string n = lower(a.name.empty() ? a.url : a.name);
-        if (n.find("windows") != std::string::npos && ends_with(n, ".zip")) return &a;
-    }
-    return nullptr;
-}
-
-bool safe_arg(const std::string &s) {
-    for (char c : s)
-        if (c == '"' || c == '\r' || c == '\n') return false;
-    return true;
-}
-
-bool launch_installer(const Release &rel, const Asset &asset) {
-    wchar_t exe_buf[MAX_PATH * 2] = {0};
-    GetModuleFileNameW(NULL, exe_buf, (DWORD)(sizeof(exe_buf) / sizeof(exe_buf[0])));
-    std::wstring exe(exe_buf);
-    size_t sep = exe.find_last_of(L"\\/");
-    std::wstring game_dir = sep != std::wstring::npos ? exe.substr(0, sep) : L".";
-    std::wstring exe_name = sep != std::wstring::npos ? exe.substr(sep + 1) : L"pvz2.exe";
-
-    wchar_t tmp[MAX_PATH] = {0};
-    if (!GetTempPathW(MAX_PATH, tmp)) return false;
-    std::wstring ps1 = std::wstring(tmp) + L"pvz2_updater_" + std::to_wstring(GetCurrentProcessId()) + L".ps1";
-    FILE *f = _wfopen(ps1.c_str(), L"wb");
-    if (!f) {
-        pvz2_log("[updater] cannot write the installer script to %%TEMP%%");
-        return false;
-    }
-    fwrite(kUpdaterPs1Script, 1, sizeof(kUpdaterPs1Script) - 1, f);
-    fclose(f);
-
-    if (!safe_arg(asset.url) || !safe_arg(asset.sha256) || !safe_arg(rel.tag)) return false;
-    std::wstring cmd = L"powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" + ps1 +
-                       L"\" -DownloadUrl \"" + widen(asset.url) +
-                       L"\" -GameDir \"" + game_dir +
-                       L"\" -TargetExe \"" + exe_name +
-                       L"\" -ExpectedSize " + std::to_wstring(asset.size) +
-                       L" -ExpectedSha256 \"" + widen(asset.sha256) +
-                       L"\" -GamePid " + std::to_wstring(GetCurrentProcessId()) +
-                       L" -NewVersion \"" + widen(rel.tag) + L"\"";
-
-    STARTUPINFOW si = {0};
-    si.cb = sizeof(si);
-    PROCESS_INFORMATION pi = {0};
-    std::vector<wchar_t> buf(cmd.begin(), cmd.end());
-    buf.push_back(L'\0');
-    if (!CreateProcessW(NULL, buf.data(), NULL, NULL, FALSE, CREATE_NEW_CONSOLE, NULL, game_dir.c_str(), &si, &pi)) {
-        pvz2_log("[updater] could not start PowerShell (error %lu)", GetLastError());
-        return false;
-    }
-    CloseHandle(pi.hProcess);
-    CloseHandle(pi.hThread);
-    pvz2_log("[updater] installer started (pid=%lu) for %s, %lld bytes, sha256 %s", pi.dwProcessId,
-             asset.name.c_str(), asset.size, asset.sha256.empty() ? "(none)" : asset.sha256.c_str());
-    return true;
-}
-
-/* Closes the game the way the window's X does: during the boot it exits at once (nothing to
- * save yet), afterwards the main loop ends and the usual shutdown (saves, cloud) runs. */
-void quit_game_cleanly() {
-    SDL_Event ev;
-    SDL_zero(ev);
-    ev.type = SDL_QUIT;
-    SDL_PushEvent(&ev);
-    pvz2_request_app_quit();
-}
-
-#endif /* _WIN32 */
-
 #ifndef _WIN32
-
-/* --- Linux self-update -------------------------------------------------------------- */
-
-std::mutex g_linux_mutex;
-bool g_prompt_pending = false;     /* the worker found a release; the main thread asks */
-Release g_prompt_release;
-std::atomic<int> g_stage{0};       /* 0 nothing, 1 downloading, 2 ready to install at exit */
-std::string g_staged_root, g_staged_tag, g_staged_game, g_staged_work;
-bool g_staged_spanish = false;
-
-std::string sh_quote(const std::string &s) {
-    std::string out = "'";
-    for (char c : s) {
-        if (c == '\'') out += "'\\''";
-        else out.push_back(c);
-    }
-    return out + "'";
-}
-
-std::string game_dir_no_slash() {
-    std::string d = data_dir();
-    while (d.size() > 1 && d.back() == '/') d.pop_back();
-    return d.empty() ? std::string(".") : d;
-}
-
-const Asset *pick_linux_asset(const Release &rel) {
     const char *ai = getenv("APPIMAGE");
     const bool appimage = ai && *ai;
+#endif
     for (const Asset &a : rel.assets) {
-        std::string n = lower(a.name.empty() ? a.url : a.name);
-        if (n.find("linux") == std::string::npos || !ends_with(n, ".zip")) continue;
-        if ((n.find("appimage") != std::string::npos) == appimage) return &a;
+        const std::string n = lower(a.name.empty() ? a.url : a.name);
+        if (!ends_with(n, ".zip")) continue;
+#ifdef _WIN32
+        if (n.find("windows") != std::string::npos) return &a;
+#else
+        if (n.find("linux") != std::string::npos && (n.find("appimage") != std::string::npos) == appimage) return &a;
+#endif
     }
     return nullptr;
 }
 
-std::string sha256_of(const std::string &path) {
-    std::string cmd = "sha256sum " + sh_quote(path) + " 2>/dev/null";
-    FILE *p = popen(cmd.c_str(), "r");
-    if (!p) return std::string();
-    char buf[160] = {0};
-    size_t n = fread(buf, 1, sizeof(buf) - 1, p);
-    pclose(p);
-    std::string out(buf, n);
-    return lower(out.substr(0, out.find_first_of(" \t\n")));
-}
-
-/* Result of the last install, shown as a notification on the next start. */
-std::string result_file() {
-    return data_dir() + "userdata/updater_result.txt";
-}
-
-void report_last_install() {
-    std::string text;
-    if (!read_local_file(result_file(), text)) return;
-    remove(result_file().c_str());
-    while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
-    if (!text.empty()) queue_toast(text);
-}
-
-void linux_download(Release rel, Asset asset, bool spanish) {
-    namespace fs = std::filesystem;
-    const std::string game = game_dir_no_slash();
-    const std::string work = game + "/.pvz2_update";
-    const std::string zip = work + "/update.zip";
+/* Downloads, checks and unzips the package into <game>/.pvz2_update (worker thread). */
+void download_worker(Release rel, Asset asset) {
+    const fs::path game = game_dir(), work = game / ".pvz2_update", zip = work / "update.zip";
     std::error_code ec;
     fs::remove_all(work, ec);
     fs::create_directories(work, ec);
 
     std::string reason;
-    for (char c : asset.url)
-        if (c == '\'' || c == '\n') reason = "bad url";
+    if (!fs::is_directory(work, ec) || !std::ofstream(zip, std::ios::binary)) {
+        reason = L6("The game's folder cannot be written to. Move the game out of protected folders such as Program Files.",
+                    "No se puede escribir en la carpeta del juego. Sácalo de carpetas protegidas como Archivos de programa.",
+                    "Impossible d'écrire dans le dossier du jeu. Sors-le des dossiers protégés comme Program Files.",
+                    "In den Spielordner kann nicht geschrieben werden. Verschiebe das Spiel aus geschützten Ordnern wie Programme.",
+                    "Não é possível gravar na pasta do jogo. Tire-o de pastas protegidas como Arquivos de Programas.",
+                    "Impossibile scrivere nella cartella del gioco. Spostalo fuori da cartelle protette come Programmi.");
+    } else if (asset.url.rfind("https://", 0) != 0 && asset.url.rfind("http://", 0) != 0) {
+        reason = "bad url";
+    }
     if (reason.empty()) {
         pvz2_log("[updater] downloading %s", asset.url.c_str());
-        std::string cmd = "curl -fsSL --retry 2 --connect-timeout 20 -m 1800 -A PvZ2Native-Updater -o " +
-                          sh_quote(zip) + " " + sh_quote(asset.url) + " 2>/dev/null";
-        int rc = system(cmd.c_str());
-        if (rc != 0) reason = spanish ? "sin conexi\xC3\xB3n o descarga cortada" : "no connection or download cut off";
+        /* A connection that drops can also look like a normal, shorter download. */
+        const bool got = download_file(asset.url, zip);
+        const long long size = got ? (long long)fs::file_size(zip, ec) : 0;
+        if (got && asset.size > 0 && size != asset.size)
+            pvz2_log("[updater] got %lld bytes, expected %lld", size, asset.size);
+        if (!got || (asset.size > 0 && size < asset.size))
+            reason = L6("No connection, or the download was cut off.", "Sin conexión, o la descarga se cortó.",
+                        "Pas de connexion, ou téléchargement interrompu.",
+                        "Keine Verbindung, oder der Download wurde unterbrochen.",
+                        "Sem conexão, ou o download foi interrompido.",
+                        "Nessuna connessione, o il download si è interrotto.");
     }
+    const char *damaged = L6("The downloaded file is damaged.", "El archivo descargado está dañado.",
+                             "Le fichier téléchargé est endommagé.", "Die heruntergeladene Datei ist beschädigt.",
+                             "O arquivo baixado está danificado.", "Il file scaricato è danneggiato.");
     if (reason.empty() && asset.size > 0 && (long long)fs::file_size(zip, ec) != asset.size) {
-        reason = spanish ? "descarga incompleta" : "incomplete download";
+        reason = damaged;
     }
-    if (reason.empty() && !asset.sha256.empty()) {
-        std::string got = sha256_of(zip);
-        if (got.empty()) {
-            pvz2_log("[updater] sha256sum not available, only the size was checked");
-        } else if (got != asset.sha256) {
-            reason = spanish ? "el archivo est\xC3\xA1 da\xC3\xB1" "ado (SHA-256)" : "the file is damaged (SHA-256)";
+    if (reason.empty()) {
+        if (asset.sha256.empty()) {
+            pvz2_log("[updater] the release has no SHA-256, only the size was checked");
+        } else if (sha256_of(zip) != asset.sha256) {
+            pvz2_log("[updater] the SHA-256 is not the release's");
+            reason = damaged;
         }
     }
-    std::string root;
+    fs::path root;
     if (reason.empty()) {
         std::string err;
-        if (!pvz2_updater::extract_zip(zip, work + "/files", err)) {
-            reason = (spanish ? "no se pudo descomprimir: " : "could not unzip: ") + err;
+        if (!pvz2_updater::extract_zip(zip, work / "files", err)) {
+            pvz2_log("[updater] could not unzip: %s", err.c_str());
+            reason = damaged;
         } else {
-            root = pvz2_updater::package_root(work + "/files");
-            if (root.empty()) reason = spanish ? "el paquete no contiene el juego" : "the package has no game binary";
+            root = pvz2_updater::package_root(work / "files");
+            if (root.empty()) {
+                pvz2_log("[updater] the package has no game binary");
+                reason = damaged;
+            }
         }
     }
     fs::remove(zip, ec);
+    if (reason.empty() && !g_cancel) {
+        /* The version, next to the package: if this run never gets to install it (a crash, a kill), the next
+         * start offers this copy instead of downloading it again (see resume_staged). */
+        std::ofstream(work / "tag", std::ios::binary) << rel.tag;
+    }
 
-    if (!reason.empty()) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_cancel || !reason.empty()) {
         fs::remove_all(work, ec);
         g_stage = 0;
+        if (g_cancel) {
+            pvz2_log("[updater] %s: download cancelled", rel.tag.c_str());
+            return;
+        }
         pvz2_log("[updater] %s download failed: %s", rel.tag.c_str(), reason.c_str());
-        queue_toast((spanish ? "No se pudo descargar la actualizaci\xC3\xB3n: " : "Could not download the update: ") + reason);
+        if (g_page == Page::Downloading) {
+            g_reason = reason;
+            g_page = Page::Failed;
+        } else {
+            queue_toast(std::string(L6("The update could not be downloaded. ", "No se pudo descargar la actualización. ",
+                                       "Impossible de télécharger la mise à jour. ",
+                                       "Das Update konnte nicht geladen werden. ",
+                                       "Não foi possível baixar a atualização. ",
+                                       "Impossibile scaricare l'aggiornamento. ")) + reason);
+        }
         return;
     }
-    {
-        std::lock_guard<std::mutex> lock(g_linux_mutex);
-        g_staged_root = root;
-        g_staged_tag = rel.tag;
-        g_staged_game = game;
-        g_staged_work = work;
-        g_staged_spanish = spanish;
-    }
-    /* The version, next to the package: if this run never gets to install it (a crash, a hard exit), the
-     * next start installs this copy instead of downloading it again (see linux_resume_staged). */
-    if (FILE *f = fopen((work + "/tag").c_str(), "wb")) {
-        fwrite(rel.tag.data(), 1, rel.tag.size(), f);
-        fclose(f);
-    }
+    g_staged = {root, game, work, rel.tag};
     g_stage = 2;
-    pvz2_log("[updater] %s ready in %s, installs when the game closes", rel.tag.c_str(), root.c_str());
-    queue_toast(spanish ? "PvZ2Native " + rel.tag + " descargado: se instalar\xC3\xA1 al cerrar el juego"
-                        : "PvZ2Native " + rel.tag + " is ready: it installs when you close the game");
+    pvz2_log("[updater] %s ready, installs when the game closes", rel.tag.c_str());
+    if (g_page == Page::Downloading) {
+        g_page = Page::Ready;
+    } else {
+        queue_toast(with(L6("PvZ2Native %s is ready: it installs when you close the game",
+                            "PvZ2Native %s descargado: se instalará al cerrar el juego",
+                            "PvZ2Native %s est prêt : il s'installera à la fermeture du jeu",
+                            "PvZ2Native %s ist bereit: Es wird beim Beenden des Spiels installiert",
+                            "PvZ2Native %s baixado: será instalado ao fechar o jogo",
+                            "PvZ2Native %s è pronto: verrà installato alla chiusura del gioco"), rel.tag));
+    }
 }
 
-void linux_prompt(const Release &rel) {
-    const bool spanish = spanish_ui();
-    std::string notes = release_highlights(rel.body, spanish);
-    std::string text;
-    const char *b_update, *b_skip, *b_later;
-    if (spanish) {
-        text = "Hay una nueva versi\xC3\xB3n de PvZ2Native: " + rel.tag + " (tienes " PVZ2NATIVE_APP_VERSION ").\n\n";
-        if (!notes.empty()) text += "Novedades:\n" + notes + "\n";
-        text += "Actualizar la descarga mientras sigues jugando y la instala al cerrar el juego, que se vuelve a "
-                "abrir solo. Tus partidas y reglas de presencia se conservan.\n\n"
-                "Omitir: no volver a avisar de esta versi\xC3\xB3n.";
-        b_update = "Actualizar";
-        b_skip = "Omitir";
-        b_later = "Ahora no";
-    } else {
-        text = "A new version of PvZ2Native is available: " + rel.tag + " (you have " PVZ2NATIVE_APP_VERSION ").\n\n";
-        if (!notes.empty()) text += "What's new:\n" + notes + "\n";
-        text += "Update downloads it while you keep playing and installs it when you close the game, which then "
-                "opens again. Your saves and presence rules are kept.\n\n"
-                "Skip: don't remind me about this version.";
-        b_update = "Update";
-        b_skip = "Skip";
-        b_later = "Not now";
-    }
-    const SDL_MessageBoxButtonData buttons[3] = {
-        {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, b_update},
-        {0, 2, b_skip},
-        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 3, b_later},
-    };
-    const SDL_MessageBoxData box = {SDL_MESSAGEBOX_INFORMATION, SDL_GL_GetCurrentWindow(), "Plants vs. Zombies 2",
-                                    text.c_str(), 3, buttons, nullptr};
-    int id = 3;
-    if (SDL_ShowMessageBox(&box, &id) < 0) {
-        pvz2_log("[updater] could not show the dialog: %s", SDL_GetError());
-        queue_toast(spanish ? "Nueva versi\xC3\xB3n de PvZ2Native: " + rel.tag + ". Desc\xC3\xA1rgala en GitHub."
-                            : "PvZ2Native " + rel.tag + " is out. Get it on GitHub.");
-        return;
-    }
-    if (id == 2) {
-        write_skipped_version(rel.tag);
-        pvz2_log("[updater] %s: skipped, will not ask again for this version", rel.tag.c_str());
-        return;
-    }
-    if (id != 1) {
-        pvz2_log("[updater] %s: not now", rel.tag.c_str());
-        return;
-    }
-    const Asset *asset = pick_linux_asset(rel);
+/* Main thread, g_mutex held. */
+void start_download() {
+    const Asset *asset = pick_asset(g_release);
     if (!asset) {
-        pvz2_log("[updater] %s has no matching Linux zip, opening the release page", rel.tag.c_str());
-        SDL_OpenURL(rel.page.c_str());
+        pvz2_log("[updater] %s has no package for this system, opening the release page", g_release.tag.c_str());
+        SDL_OpenURL(g_release.page.c_str());
+        g_page = Page::None;
         return;
     }
     int idle = 0;
     if (!g_stage.compare_exchange_strong(idle, 1)) return;
-    queue_toast(spanish ? "Descargando PvZ2Native " + rel.tag + " en segundo plano..."
-                        : "Downloading PvZ2Native " + rel.tag + " in the background...");
-    std::thread(linux_download, rel, *asset, spanish).detach();
+    g_cancel = false;
+    g_done = 0;
+    g_total = asset->size;
+    g_page = Page::Downloading;
+    std::thread(download_worker, g_release, *asset).detach();
 }
 
-void linux_tick() {
-    Release rel;
-    {
-        std::lock_guard<std::mutex> lock(g_linux_mutex);
-        if (!g_prompt_pending) return;
-        g_prompt_pending = false;
-        rel = g_prompt_release;
-    }
-    linux_prompt(rel);
-}
+/* --- Install, when the game closes ------------------------------------------------------------ */
 
-/* After SDL_Quit, at the very end of main: install the staged package and start the game again. */
-void linux_install_on_exit() {
-    int ready = 2;
-    if (!g_stage.compare_exchange_strong(ready, 3)) return; /* 3: installing / installed */
-    pvz2_log("[updater] installing %s before exit", g_staged_tag.c_str());
-    namespace fs = std::filesystem;
-    std::string root, tag, game, work;
-    bool spanish;
-    {
-        std::lock_guard<std::mutex> lock(g_linux_mutex);
-        root = g_staged_root;
-        tag = g_staged_tag;
-        game = g_staged_game;
-        work = g_staged_work;
-        spanish = g_staged_spanish;
-    }
-    const char *ai = getenv("APPIMAGE");
-    const std::string appimage = (ai && *ai) ? ai : "";
-
-    std::string log, err;
-    const bool ok = pvz2_updater::install_package(root, game, appimage, log, err);
+/* Result of the last install, shown as a notification on the next start. */
+void report_last_install() {
+    const std::string path = data_dir() + "userdata/updater_result.txt";
+    std::string text;
+    if (!read_local_file(path, text)) return;
     std::error_code ec;
-    fs::remove_all(work, ec);
+    fs::remove(pvz2_updater::u8path(path), ec);
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
+    if (!text.empty()) queue_toast(text);
+}
 
-    if (FILE *f = fopen((game + "/pvz2_updater.log").c_str(), "wb")) {
-        fprintf(f, "PvZ2Native updater: %s -> %s\n%s%s\n", PVZ2NATIVE_APP_VERSION, tag.c_str(), log.c_str(),
-                ok ? "done" : ("FAILED: " + err).c_str());
-        fclose(f);
+void start_game_again(const fs::path &exe, const fs::path &game) {
+#ifdef _WIN32
+    STARTUPINFOW si = {0};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi = {0};
+    if (CreateProcessW(exe.c_str(), NULL, NULL, NULL, FALSE, 0, NULL, game.c_str(), &si, &pi)) {
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
     }
-    fs::create_directories(game + "/userdata", ec);
-    if (FILE *f = fopen((game + "/userdata/updater_result.txt").c_str(), "wb")) {
-        std::string msg = ok ? (spanish ? "PvZ2Native actualizado a " + tag : "PvZ2Native updated to " + tag)
-                             : (spanish ? "No se pudo instalar " + tag + " (" + err + "). Sigues con la versi\xC3\xB3n anterior"
-                                        : "Could not install " + tag + " (" + err + "). You still have the previous version");
-        fwrite(msg.data(), 1, msg.size(), f);
-        fclose(f);
-    }
-
-    const std::string exe = !appimage.empty() ? appimage : game + "/pvz2";
-    pid_t pid = fork();
+#else
+    const pid_t pid = fork();
     if (pid == 0) {
         setsid();
         if (chdir(game.c_str()) != 0) _exit(127);
         execl(exe.c_str(), exe.c_str(), (char *)nullptr);
         _exit(127);
     }
+#endif
 }
 
-/* A package an earlier run downloaded but never installed (it closed through a path that skipped the
- * install): stage it again so it installs when this run closes. True when one was staged. */
-bool linux_resume_staged() {
-    namespace fs = std::filesystem;
-    const std::string game = game_dir_no_slash();
-    const std::string work = game + "/.pvz2_update";
+void install_on_exit() {
+    int ready = 2;
+    if (!g_stage.compare_exchange_strong(ready, 3)) return;
+    Staged st;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        st = g_staged;
+    }
+    pvz2_log("[updater] installing %s before exit", st.tag.c_str());
+    if (SDL_WasInit(SDL_INIT_VIDEO))
+        if (SDL_Window *w = SDL_GL_GetCurrentWindow()) SDL_HideWindow(w);
+
+    const fs::path exe = running_exe();
+    std::string log, err;
+    const bool ok = pvz2_updater::install_package(st.root, st.game, exe, log, err);
+    std::error_code ec;
+    fs::remove_all(st.work, ec);
+
+    std::ofstream(st.game / "pvz2_updater.log", std::ios::binary | std::ios::trunc)
+        << "PvZ2Native updater: " << PVZ2NATIVE_APP_VERSION << " -> " << st.tag << "\n"
+        << log << (ok ? "done" : "FAILED: " + err) << "\n";
+    fs::create_directories(st.game / "userdata", ec);
+    std::ofstream(st.game / "userdata" / "updater_result.txt", std::ios::binary | std::ios::trunc)
+        << with(ok ? L6("PvZ2Native updated to %s", "PvZ2Native actualizado a %s", "PvZ2Native mis à jour vers %s",
+                        "PvZ2Native auf %s aktualisiert", "PvZ2Native atualizado para %s", "PvZ2Native aggiornato a %s")
+                   : L6("%s could not be installed. You keep the version you had",
+                        "No se pudo instalar la %s. Sigues con la que tenías",
+                        "Impossible d'installer %s. Tu gardes l'ancienne",
+                        "%s konnte nicht installiert werden. Die alte Version bleibt",
+                        "Não foi possível instalar %s. A versão atual continua",
+                        "Impossibile installare %s. Resta quella che avevi"),
+                st.tag);
+    start_game_again(exe, st.game);
+}
+
+/* A package an earlier run downloaded but never installed: offer to install it. True when there is one. */
+bool resume_staged() {
+    const fs::path game = game_dir(), work = game / ".pvz2_update";
     std::error_code ec;
     if (!fs::exists(work, ec)) return false;
     std::string tag;
-    read_local_file(work + "/tag", tag);
-    while (!tag.empty() && (tag.back() == '\n' || tag.back() == '\r' || tag.back() == ' ')) tag.pop_back();
-    const std::string root = tag.empty() ? std::string() : pvz2_updater::package_root(work + "/files");
-    if (tag.empty() || root.empty() || !is_newer_version(tag, PVZ2NATIVE_APP_VERSION)) {
+    {
+        std::ifstream f(work / "tag", std::ios::binary);
+        std::getline(f, tag);
+    }
+    while (!tag.empty() && isspace((unsigned char)tag.back())) tag.pop_back();
+    const fs::path root = tag.empty() ? fs::path() : pvz2_updater::package_root(work / "files");
+    if (root.empty() || !is_newer_version(tag, PVZ2NATIVE_APP_VERSION)) {
         /* unknown, broken, or already installed: not worth keeping */
         pvz2_log("[updater] removing an old update folder (%s)", tag.empty() ? "no version" : tag.c_str());
         fs::remove_all(work, ec);
         return false;
     }
-    int idle = 0;
-    if (!g_stage.compare_exchange_strong(idle, 1)) return false;
-    const bool spanish = spanish_ui();
-    {
-        std::lock_guard<std::mutex> lock(g_linux_mutex);
-        g_staged_root = root;
-        g_staged_tag = tag;
-        g_staged_game = game;
-        g_staged_work = work;
-        g_staged_spanish = spanish;
-    }
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_staged = {root, game, work, tag};
+    g_release.tag = tag;
     g_stage = 2;
-    pvz2_log("[updater] %s was downloaded earlier and not installed yet: installs when the game closes",
-             tag.c_str());
-    queue_toast(spanish ? "PvZ2Native " + tag + " ya est\xC3\xA1 descargado: se instalar\xC3\xA1 al cerrar el juego"
-                        : "PvZ2Native " + tag + " is already downloaded: it installs when you close the game");
+    g_waiting = Page::Ready;
+    pvz2_log("[updater] %s was downloaded earlier and not installed yet", tag.c_str());
     return true;
 }
 
-#endif /* !_WIN32 */
-
 void check_updates_worker() {
-#ifndef _WIN32
     report_last_install();
-    if (linux_resume_staged()) return;
-#endif
+    pvz2_updater::remove_leftovers(game_dir());
+    if (resume_staged()) return;
     Release rel;
     if (!fetch_release(rel)) return;
 
@@ -1369,37 +997,16 @@ void check_updates_worker() {
         pvz2_log("[updater] %s was skipped by the player", rel.tag.c_str());
         return;
     }
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_release = rel;
+    g_waiting = Page::Offer;
+}
 
-    const bool spanish = spanish_ui();
-#ifdef _WIN32
-    Choice choice = ask_player(rel, spanish);
-    if (choice == Choice::Later) {
-        pvz2_log("[updater] %s: not now", rel.tag.c_str());
-        return;
-    }
-    if (choice == Choice::Skip) {
-        write_skipped_version(rel.tag);
-        pvz2_log("[updater] %s: skipped, will not ask again for this version", rel.tag.c_str());
-        return;
-    }
-
-    const Asset *asset = pick_asset(rel);
-    if (!asset) {
-        pvz2_log("[updater] %s has no Windows zip, opening the release page", rel.tag.c_str());
-        open_page(rel.page);
-        return;
-    }
-    if (!launch_installer(rel, *asset)) {
-        open_page(rel.page);
-        return;
-    }
-    quit_game_cleanly();
-#else
-    (void)spanish;
-    std::lock_guard<std::mutex> lock(g_linux_mutex);
-    g_prompt_release = rel;
-    g_prompt_pending = true;
-#endif
+/* Nothing else on screen, and the game is waiting for the player anyway. */
+bool good_moment() {
+    return pvz2_game_on_main_menu() && !pvz2_game_in_transition() && !config_screen_is_open() &&
+           !achievements_screen_is_open() && !credits_screen_is_open() && !friends_screen_is_open() &&
+           !pvz2_sandbox_ui_is_open();
 }
 
 }  // namespace
@@ -1414,9 +1021,24 @@ extern "C" void pvz2_check_updates_async(void) {
 }
 
 extern "C" void pvz2_updater_tick(void) {
-#ifndef _WIN32
-    linux_tick();
-#endif
+    bool waiting;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        waiting = g_waiting != Page::None && g_page == Page::None;
+    }
+    /* Outside the lock: good_moment asks config_screen_is_open, which asks pvz2_updater_panel_open. */
+    if (waiting && good_moment()) {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (g_waiting != Page::None && g_page == Page::None) {
+            g_page = g_waiting;
+            g_waiting = Page::None;
+            pvz2_log("[updater] showing %s to the player", g_release.tag.c_str());
+        }
+    }
+    /* Not over the loading bar: nobody would see it. */
+    static bool s_loaded = false;
+    if (!s_loaded) s_loaded = pvz2_game_on_main_menu() || pvz2_game_on_world_map() || pvz2_game_is_in_level();
+    if (!s_loaded) return;
     std::string toast;
     {
         std::lock_guard<std::mutex> lock(g_toast_mutex);
@@ -1426,8 +1048,152 @@ extern "C" void pvz2_updater_tick(void) {
     config_screen_toast(toast.c_str());
 }
 
+extern "C" int pvz2_updater_panel_open(void) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return g_page != Page::None ? 1 : 0;
+}
+
+extern "C" void pvz2_updater_get_view(pvz2_setup_view *v) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    memset(v, 0, sizeof(*v));
+    v->progress = -1.0f;
+    auto put = [](char *dst, size_t cap, const std::string &s) { snprintf(dst, cap, "%s", s.c_str()); };
+    auto button = [&](const char *t) { put(v->buttons[v->button_count++], sizeof(v->buttons[0]), t); };
+    const std::string &tag = g_release.tag;
+
+    v->step_count = 3;
+    put(v->steps[0], sizeof(v->steps[0]), L6("What's new", "Novedades", "Nouveautés", "Neues", "Novidades", "Novità"));
+    put(v->steps[1], sizeof(v->steps[1]), L6("Download", "Descarga", "Téléchargement", "Download", "Download", "Download"));
+    put(v->steps[2], sizeof(v->steps[2]), L6("Install", "Instalar", "Installer", "Installieren", "Instalar", "Installa"));
+    put(v->title, sizeof(v->title), with(L6("Update %s", "Actualización %s", "Mise à jour %s", "Update %s",
+                                           "Atualização %s", "Aggiornamento %s"), tag));
+    const char *kept = L6("Your saves, settings and presence rules are kept.",
+                          "Tus partidas, ajustes y reglas de presencia se conservan.",
+                          "Tes sauvegardes, réglages et règles de présence sont conservés.",
+                          "Deine Spielstände, Einstellungen und Presence-Regeln bleiben erhalten.",
+                          "Seus jogos salvos, ajustes e regras de presença são mantidos.",
+                          "I tuoi salvataggi, le impostazioni e le regole di presenza restano.");
+    switch (g_page) {
+    case Page::None:
+        break;
+    case Page::Offer: {
+        const std::string notes = release_highlights(g_release.body, spanish_ui());
+        std::string body = with(L6("There is a new version of PvZ2Native (you have %s).",
+                                   "Hay una versión nueva de PvZ2Native (tienes la %s).",
+                                   "Une nouvelle version de PvZ2Native est disponible (tu as la %s).",
+                                   "Es gibt eine neue Version von PvZ2Native (du hast %s).",
+                                   "Há uma nova versão do PvZ2Native (você tem a %s).",
+                                   "C'è una nuova versione di PvZ2Native (hai la %s)."), PVZ2NATIVE_APP_VERSION);
+        if (!notes.empty()) body += "\n \n" + notes;
+        put(v->body, sizeof(v->body), body);
+        put(v->status, sizeof(v->status), kept);
+        v->status_kind = 1;
+        button(L6("Update", "Actualizar", "Mettre à jour", "Aktualisieren", "Atualizar", "Aggiorna"));
+        button(L6("Skip version", "Omitir versión", "Ignorer", "Überspringen", "Ignorar versão", "Salta versione"));
+        button(L6("Not now", "Ahora no", "Plus tard", "Nicht jetzt", "Agora não", "Non ora"));
+        break;
+    }
+    case Page::Downloading: {
+        v->step = 1;
+        const long long done = g_done, total = g_total;
+        const bool all = total > 0 && done >= total;
+        v->progress = total > 0 ? (float)((double)done / (double)total) : 0.0f;
+        put(v->body, sizeof(v->body),
+            L6("You can keep playing: it downloads in the background and you will be told when it is ready.",
+               "Puedes seguir jugando: se descarga en segundo plano y te avisará cuando esté lista.",
+               "Tu peux continuer à jouer : le téléchargement se fait en arrière-plan et tu seras prévenu.",
+               "Du kannst weiterspielen: Der Download läuft im Hintergrund und du wirst benachrichtigt.",
+               "Você pode continuar jogando: o download é feito em segundo plano e você será avisado.",
+               "Puoi continuare a giocare: il download avviene in background e verrai avvisato."));
+        char mb[96];
+        snprintf(mb, sizeof(mb), "%.1f / %.1f MB", (double)done / 1048576.0, (double)total / 1048576.0);
+        put(v->status, sizeof(v->status),
+            all ? L6("Checking the download...", "Comprobando la descarga...", "Vérification du téléchargement...",
+                     "Download wird geprüft...", "Verificando o download...", "Verifica del download...")
+                : mb);
+        v->status_kind = 1;
+        button(L6("Keep playing", "Seguir jugando", "Continuer à jouer", "Weiterspielen", "Continuar jogando",
+                  "Continua a giocare"));
+        button(L6("Cancel", "Cancelar", "Annuler", "Abbrechen", "Cancelar", "Annulla"));
+        break;
+    }
+    case Page::Ready:
+        v->step = 2;
+        put(v->body, sizeof(v->body),
+            L6("The update is downloaded and checked.\nTo install it the game closes for a few seconds and opens again by itself. "
+               "You can also leave it for when you finish playing.",
+               "La actualización está descargada y comprobada.\nPara instalarla, el juego se cierra unos segundos y se vuelve a "
+               "abrir solo. También puedes dejarla para cuando termines de jugar.",
+               "La mise à jour est téléchargée et vérifiée.\nPour l'installer, le jeu se ferme quelques secondes et se rouvre tout "
+               "seul. Tu peux aussi attendre d'avoir fini de jouer.",
+               "Das Update ist heruntergeladen und geprüft.\nZum Installieren schließt sich das Spiel für einige Sekunden und "
+               "öffnet sich von selbst wieder. Du kannst damit auch warten, bis du fertig gespielt hast.",
+               "A atualização foi baixada e verificada.\nPara instalá-la, o jogo fecha por alguns segundos e abre de novo sozinho. "
+               "Você também pode deixar para quando terminar de jogar.",
+               "L'aggiornamento è scaricato e verificato.\nPer installarlo il gioco si chiude per qualche secondo e si riapre da "
+               "solo. Puoi anche farlo quando avrai finito di giocare."));
+        put(v->status, sizeof(v->status), kept);
+        v->status_kind = 2;
+        button(L6("Install now", "Instalar ahora", "Installer", "Jetzt installieren", "Instalar agora", "Installa ora"));
+        button(L6("When I close it", "Al cerrar el juego", "À la fermeture", "Beim Beenden", "Ao fechar o jogo",
+                  "Alla chiusura"));
+        break;
+    case Page::Failed:
+        v->step = 1;
+        put(v->body, sizeof(v->body),
+            L6("The update could not be downloaded. Nothing has changed: your game is as it was.",
+               "No se pudo descargar la actualización. No ha cambiado nada: tu juego sigue como estaba.",
+               "Impossible de télécharger la mise à jour. Rien n'a changé : ton jeu est comme avant.",
+               "Das Update konnte nicht geladen werden. Es wurde nichts geändert: Dein Spiel ist wie zuvor.",
+               "Não foi possível baixar a atualização. Nada mudou: seu jogo continua como estava.",
+               "Impossibile scaricare l'aggiornamento. Non è cambiato nulla: il gioco è come prima."));
+        put(v->status, sizeof(v->status), g_reason);
+        v->status_kind = 4;
+        button(L6("Try again", "Reintentar", "Réessayer", "Erneut versuchen", "Tentar de novo", "Riprova"));
+        button(L6("Open GitHub", "Abrir GitHub", "Ouvrir GitHub", "GitHub öffnen", "Abrir GitHub", "Apri GitHub"));
+        button(L6("Close", "Cerrar", "Fermer", "Schließen", "Fechar", "Chiudi"));
+        break;
+    }
+}
+
+extern "C" int pvz2_updater_escape_button(void) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return g_page == Page::Downloading ? 0 : g_page == Page::Ready ? 1 : 2; /* never the one that cancels or installs */
+}
+
+extern "C" void pvz2_updater_press(int index) {
+    bool quit = false;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        const Page page = g_page;
+        if (page == Page::Offer) {
+            if (index == 0) {
+                start_download();
+            } else {
+                g_page = Page::None;
+                if (index == 1) write_skipped_version(g_release.tag);
+                pvz2_log("[updater] %s: %s", g_release.tag.c_str(),
+                         index == 1 ? "skipped, will not ask again for this version" : "not now");
+            }
+        } else if (page == Page::Downloading) {
+            if (index == 1) g_cancel = true;
+            g_page = Page::None;
+        } else if (page == Page::Ready) {
+            g_page = Page::None;
+            quit = index == 0;
+        } else if (page == Page::Failed) {
+            if (index == 0) {
+                start_download();
+            } else {
+                g_page = Page::None;
+                if (index == 1) SDL_OpenURL(g_release.page.c_str());
+            }
+        }
+    }
+    /* The way the window's X does it: saves and the cloud upload run, then pvz2_updater_on_exit installs. */
+    if (quit) pvz2_request_app_quit();
+}
+
 extern "C" void pvz2_updater_on_exit(void) {
-#ifndef _WIN32
-    linux_install_on_exit();
-#endif
+    install_on_exit();
 }
