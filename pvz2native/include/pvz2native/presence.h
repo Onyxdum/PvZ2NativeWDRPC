@@ -50,6 +50,12 @@ int pvz2_presence_auth_now(char *id_out, unsigned id_cap, char *name_out, unsign
  * thread last saw them. Returns 0 when it knows neither (presence off, or nothing seen yet). */
 int pvz2_presence_location(char *world_out, unsigned world_cap, char *level_out, unsigned level_cap);
 
+/* The Jukebox, shown instead of what the game is doing while it is open ("Listening to", with Discord's own progress
+ * bar while a song plays). `song` and `world` are in the player's language, `world_en` picks the picture; seconds. */
+enum { PVZ2_JUKEBOX_CLOSED = 0, PVZ2_JUKEBOX_CHOOSING, PVZ2_JUKEBOX_PLAYING, PVZ2_JUKEBOX_PAUSED };
+void pvz2_presence_set_jukebox(int state, const char *song, const char *world, const char *world_en, double position,
+                               double total);
+
 /* Discord "Ask to Join" / "Invite to play" (presence.cpp). Main thread, once per frame: the next
  * notification about a join (request received, joined, accepted), 0 when there is none. */
 int pvz2_presence_take_toast(char *out, unsigned cap);

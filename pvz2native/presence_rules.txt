@@ -1,91 +1,91 @@
 ; === 1. NIVELES (Nuevos desde cero y partidas guardadas via Board Level) ===
 regex:state:Board Level=vasebreaker_egypt(?::\d+)?$ | Rompejarrones | Antiguo Egipto
-regex:state:Board Level=vasebreaker_pirate(?::\d+)?$ | Rompejarrones | Mares Piratas
+regex:state:Board Level=vasebreaker_pirate(?::\d+)?$ | Rompejarrones | Mares piratas
 regex:state:Board Level=vasebreaker_cowboy(?::\d+)?$ | Rompejarrones | Salvaje Oeste
-regex:state:Board Level=vasebreaker_future(?::\d+)?$ | Rompejarrones | Futuro Lejano
+regex:state:Board Level=vasebreaker_future(?::\d+)?$ | Rompejarrones | Futuro lejano
 regex:state:Board Level=vasebreaker_dark(?::\d+)?$ | Rompejarrones | Edad Oscura
 regex:state:Board Level=vasebreaker_egypt(\d+)(?::\d+)?$ | Rompejarrones | Antiguo Egipto - Nivel $1
-regex:state:Board Level=vasebreaker_pirate(\d+)(?::\d+)?$ | Rompejarrones | Mares Piratas - Nivel $1
+regex:state:Board Level=vasebreaker_pirate(\d+)(?::\d+)?$ | Rompejarrones | Mares piratas - Nivel $1
 regex:state:Board Level=vasebreaker_cowboy(\d+)(?::\d+)?$ | Rompejarrones | Salvaje Oeste - Nivel $1
-regex:state:Board Level=vasebreaker_future(\d+)(?::\d+)?$ | Rompejarrones | Futuro Lejano - Nivel $1
+regex:state:Board Level=vasebreaker_future(\d+)(?::\d+)?$ | Rompejarrones | Futuro lejano - Nivel $1
 regex:state:Board Level=vasebreaker_dark(\d+)(?::\d+)?$ | Rompejarrones | Edad Oscura - Nivel $1
 regex:state:Board Level=vasebreaker_endless:(\d+)$ | Rompejarrones | Modo Infinito - Nivel $1
 regex:state:Board Level=vasebreaker_endless$ | Rompejarrones | Modo Infinito
 regex:state:Board Level=vasebreaker_tutorial(\d*)(?::\d+)?$ | Rompejarrones | Tutorial $1
 regex:state:Board Level=vasebreaker_([^/\\]+)$ | Rompejarrones | Nivel $1
 
-regex:state:Board Level=egypt_dangerroom:(\d+)$ | Zona de Infinito | Pirámide de la Perdición - Nivel $1
-regex:state:Board Level=pirate_dangerroom:(\d+)$ | Zona de Infinito | Botín del Muerto - Nivel $1
-regex:state:Board Level=cowboy_dangerroom:(\d+)$ | Zona de Infinito | Páramo del Gran Mal - Nivel $1
-regex:state:Board Level=future_dangerroom:(\d+)$ | Zona de Infinito | Terror del Mañana - Nivel $1
-regex:state:Board Level=dark_dangerroom:(\d+)$ | Zona de Infinito | Reto de Arturo - Nivel $1
-regex:state:Board Level=beach_dangerroom:(\d+)$ | Zona de Infinito | Tikitorcha - Nivel $1
-regex:state:Board Level=iceage_dangerroom:(\d+)$ | Zona de Infinito | Campo de Batalla Helado - Nivel $1
-regex:state:Board Level=lostcity_dangerroom:(\d+)$ | Zona de Infinito | Templo Marchito - Nivel $1
-regex:state:Board Level=eighties_dangerroom:(\d+)$ | Zona de Infinito | Grandes Éxitos - Nivel $1
-regex:state:Board Level=dino_dangerroom:(\d+)$ | Zona de Infinito | Pozos de Cerebrea - Nivel $1
-regex:state:Board Level=modern_dangerroom:(\d+)$ | Zona de Infinito | Autopista a la Sala del Peligro - Nivel $1
+regex:state:Board Level=egypt_dangerroom:(\d+)$ | Zona de infinito | Pirámide de la perdición - Nivel $1
+regex:state:Board Level=pirate_dangerroom:(\d+)$ | Zona de infinito | Botín del muerto - Nivel $1
+regex:state:Board Level=cowboy_dangerroom:(\d+)$ | Zona de infinito | Páramo del gran mal - Nivel $1
+regex:state:Board Level=future_dangerroom:(\d+)$ | Zona de infinito | Terror del mañana - Nivel $1
+regex:state:Board Level=dark_dangerroom:(\d+)$ | Zona de infinito | Reto de Arturo - Nivel $1
+regex:state:Board Level=beach_dangerroom:(\d+)$ | Zona de infinito | Tikitorcha - Nivel $1
+regex:state:Board Level=iceage_dangerroom:(\d+)$ | Zona de infinito | Campo de batalla helado - Nivel $1
+regex:state:Board Level=lostcity_dangerroom:(\d+)$ | Zona de infinito | Templo marchito - Nivel $1
+regex:state:Board Level=eighties_dangerroom:(\d+)$ | Zona de infinito | Grandes éxitos - Nivel $1
+regex:state:Board Level=dino_dangerroom:(\d+)$ | Zona de infinito | Los pozos de Cere-brea - Nivel $1
+regex:state:Board Level=modern_dangerroom:(\d+)$ | Zona de infinito | Autopista a la sala del peligro - Nivel $1
 
-state:Board Level=egypt_dangerroom | Zona de Infinito | Pirámide de la Perdición (Egipto)
-state:Board Level=pirate_dangerroom | Zona de Infinito | Botín del Muerto (Piratas)
-state:Board Level=cowboy_dangerroom | Zona de Infinito | Páramo del Gran Mal (Oeste)
-state:Board Level=future_dangerroom | Zona de Infinito | Terror del Mañana (Futuro)
-state:Board Level=dark_dangerroom | Zona de Infinito | Reto de Arturo (Edad Oscura)
-state:Board Level=beach_dangerroom | Zona de Infinito | Tikitorcha (Playa)
-state:Board Level=iceage_dangerroom | Zona de Infinito | Campo de Batalla Helado (Cuevas)
-state:Board Level=lostcity_dangerroom | Zona de Infinito | Templo Marchito (Ciudad Perdida)
-state:Board Level=eighties_dangerroom | Zona de Infinito | Grandes Éxitos (Neón)
-state:Board Level=dino_dangerroom | Zona de Infinito | Pozos de Cerebrea (Jurásico)
-state:Board Level=modern_dangerroom | Zona de Infinito | Autopista a la Sala del Peligro (Tiempos Modernos)
+state:Board Level=egypt_dangerroom | Zona de infinito | Pirámide de la perdición (Antiguo Egipto)
+state:Board Level=pirate_dangerroom | Zona de infinito | Botín del muerto (Mares piratas)
+state:Board Level=cowboy_dangerroom | Zona de infinito | Páramo del gran mal (Salvaje Oeste)
+state:Board Level=future_dangerroom | Zona de infinito | Terror del mañana (Futuro lejano)
+state:Board Level=dark_dangerroom | Zona de infinito | Reto de Arturo (Edad Oscura)
+state:Board Level=beach_dangerroom | Zona de infinito | Tikitorcha (Playa de la gran ola)
+state:Board Level=iceage_dangerroom | Zona de infinito | Campo de batalla helado (Cuevas congeladas)
+state:Board Level=lostcity_dangerroom | Zona de infinito | Templo marchito (Ciudad Perdida)
+state:Board Level=eighties_dangerroom | Zona de infinito | Grandes éxitos (Vueltacasete de neón)
+state:Board Level=dino_dangerroom | Zona de infinito | Los pozos de Cere-brea (Pantano del jurásico)
+state:Board Level=modern_dangerroom | Zona de infinito | Autopista a la sala del peligro (Tiempos modernos)
 
 ; === 1.1 NIVELES DE JEFE (Dr. Zomboss / Zombots) ===
-regex:state:Board Level=egypt25(?::\d+)?$ | Antiguo Egipto | Zombot Esfinge Letal
-regex:state:Board Level=pirate25(?::\d+)?$ | Mares Piratas | Zombot Corsario
-regex:state:Board Level=cowboy25(?::\d+)?$ | Salvaje Oeste | Zombot Carro Blindado
-regex:state:Board Level=future25(?::\d+)?$ | Futuro Lejano | Zombot Mañanatrón
-regex:state:Board Level=dark20(?::\d+)?$ | Edad Oscura | Zombot Dragón Oscuro
-regex:state:Board Level=beach32(?::\d+)?$ | Playa de la Gran Ola | Zombot Subtiburotrónico
-regex:state:Board Level=iceage30(?::\d+)?$ | Cuevas Congeladas | Zombot Maestro del Colmillo 10.000 a.C.
-regex:state:Board Level=iceage32(?::\d+)?$ | Cuevas Congeladas | Zombot Maestro del Colmillo 10.000 a.C.
-regex:state:Board Level=lostcity32(?::\d+)?$ | Ciudad Perdida | Zombot Góndola Aerostática
-regex:state:Board Level=eighties32(?::\d+)?$ | Vueltacasete de Neón | Zombot Machacante Multiescenario
-regex:state:Board Level=dino32(?::\d+)?$ | Pantano del Jurásico | Zombot Dinotrónico Mechasaurio
+regex:state:Board Level=egypt25(?::\d+)?$ | Antiguo Egipto | Esfinge letal Zombot
+regex:state:Board Level=pirate25(?::\d+)?$ | Mares piratas | Corsario Zombot
+regex:state:Board Level=cowboy25(?::\d+)?$ | Salvaje Oeste | Carro blindado Zombot
+regex:state:Board Level=future25(?::\d+)?$ | Futuro lejano | Zombot Mañanatrón
+regex:state:Board Level=dark20(?::\d+)?$ | Edad Oscura | Zombot dragón oscuro
+regex:state:Board Level=beach32(?::\d+)?$ | Playa de la gran ola | Zombot subtiburotrónico
+regex:state:Board Level=iceage30(?::\d+)?$ | Cuevas congeladas | Zombot Maestro del colmillo 10.000 a.C.
+regex:state:Board Level=iceage32(?::\d+)?$ | Cuevas congeladas | Zombot Maestro del colmillo 10.000 a.C.
+regex:state:Board Level=lostcity32(?::\d+)?$ | Ciudad Perdida | Zombot góndola aerostática
+regex:state:Board Level=eighties32(?::\d+)?$ | Vueltacasete de neón | Zombot machacante multiescenario
+regex:state:Board Level=dino32(?::\d+)?$ | Pantano del jurásico | Zombot dinotrónico mechasaurio
 
 ; Tiempos Modernos (Jefes rotativos del Dr. Zomboss)
-regex:state:Board Level=modern_zomboss_01_egypt(?::\d+)?$ | Tiempos Modernos | Zombot Esfinge Letal
-regex:state:Board Level=modern_zomboss_02_pirate(?::\d+)?$ | Tiempos Modernos | Zombot Corsario
-regex:state:Board Level=modern_zomboss_03_cowboy(?::\d+)?$ | Tiempos Modernos | Zombot Carro Blindado
-regex:state:Board Level=modern_zomboss_04_future(?::\d+)?$ | Tiempos Modernos | Zombot Mañanatrón
-regex:state:Board Level=modern_zomboss_05_dark(?::\d+)?$ | Tiempos Modernos | Zombot Dragón Oscuro
-regex:state:Board Level=modern_zomboss_06_beach(?::\d+)?$ | Tiempos Modernos | Zombot Subtiburotrónico
-regex:state:Board Level=modern_zomboss_07_iceage(?::\d+)?$ | Tiempos Modernos | Zombot Maestro del Colmillo 10.000 a.C.
-regex:state:Board Level=modern_zomboss_08_lostcity(?::\d+)?$ | Tiempos Modernos | Zombot Góndola Aerostática
-regex:state:Board Level=modern_zomboss_09_eighties(?::\d+)?$ | Tiempos Modernos | Zombot Machacante Multiescenario
-regex:state:Board Level=modern_zomboss_10_dino(?::\d+)?$ | Tiempos Modernos | Zombot Dinotrónico Mechasaurio
-regex:state:Board Level=modern32(?::\d+)?$ | Tiempos Modernos | Zombot del Dr. Zomboss (Parte 1)
-regex:state:Board Level=modern33(?::\d+)?$ | Tiempos Modernos | Zombot del Dr. Zomboss (Parte 2)
-regex:state:Board Level=modern34(?::\d+)?$ | Tiempos Modernos | Zombot del Dr. Zomboss (Batalla Final)
+regex:state:Board Level=modern_zomboss_01_egypt(?::\d+)?$ | Tiempos modernos | Esfinge letal Zombot
+regex:state:Board Level=modern_zomboss_02_pirate(?::\d+)?$ | Tiempos modernos | Corsario Zombot
+regex:state:Board Level=modern_zomboss_03_cowboy(?::\d+)?$ | Tiempos modernos | Carro blindado Zombot
+regex:state:Board Level=modern_zomboss_04_future(?::\d+)?$ | Tiempos modernos | Zombot Mañanatrón
+regex:state:Board Level=modern_zomboss_05_dark(?::\d+)?$ | Tiempos modernos | Zombot dragón oscuro
+regex:state:Board Level=modern_zomboss_06_beach(?::\d+)?$ | Tiempos modernos | Zombot subtiburotrónico
+regex:state:Board Level=modern_zomboss_07_iceage(?::\d+)?$ | Tiempos modernos | Zombot Maestro del colmillo 10.000 a.C.
+regex:state:Board Level=modern_zomboss_08_lostcity(?::\d+)?$ | Tiempos modernos | Zombot góndola aerostática
+regex:state:Board Level=modern_zomboss_09_eighties(?::\d+)?$ | Tiempos modernos | Zombot machacante multiescenario
+regex:state:Board Level=modern_zomboss_10_dino(?::\d+)?$ | Tiempos modernos | Zombot dinotrónico mechasaurio
+regex:state:Board Level=modern32(?::\d+)?$ | Tiempos modernos | Dr. Zombi (Parte 1)
+regex:state:Board Level=modern33(?::\d+)?$ | Tiempos modernos | Dr. Zombi (Parte 2)
+regex:state:Board Level=modern34(?::\d+)?$ | Tiempos modernos | Dr. Zombi (Batalla Final)
 
 regex:state:Board Level=egypt(\d+)(?::\d+)?$ | Antiguo Egipto | Día $1
-regex:state:Board Level=pirate(\d+)(?::\d+)?$ | Mares Piratas | Día $1
+regex:state:Board Level=pirate(\d+)(?::\d+)?$ | Mares piratas | Día $1
 regex:state:Board Level=cowboy(\d+)(?::\d+)?$ | Salvaje Oeste | Día $1
-regex:state:Board Level=future(\d+)(?::\d+)?$ | Futuro Lejano | Día $1
+regex:state:Board Level=future(\d+)(?::\d+)?$ | Futuro lejano | Día $1
 regex:state:Board Level=dark(\d+)(?::\d+)?$ | Edad Oscura | Noche $1
-regex:state:Board Level=beach(\d+)(?::\d+)?$ | Playa de la Gran Ola | Día $1
-regex:state:Board Level=iceage(\d+)(?::\d+)?$ | Cuevas Congeladas | Día $1
+regex:state:Board Level=beach(\d+)(?::\d+)?$ | Playa de la gran ola | Día $1
+regex:state:Board Level=iceage(\d+)(?::\d+)?$ | Cuevas congeladas | Día $1
 regex:state:Board Level=lostcity(\d+)(?::\d+)?$ | Ciudad Perdida | Día $1
-regex:state:Board Level=eighties(\d+)(?::\d+)?$ | Vueltacasete de Neón | Día $1
-regex:state:Board Level=dino(\d+)(?::\d+)?$ | Pantano del Jurásico | Día $1
-regex:state:Board Level=modern(\d+)(?::\d+)?$ | Tiempos Modernos | Día $1
-regex:state:Board Level=modern_zomboss_(\d+)(?::\d+)?$ | Tiempos Modernos | Contra el Dr. Zomboss ($1)
+regex:state:Board Level=eighties(\d+)(?::\d+)?$ | Vueltacasete de neón | Día $1
+regex:state:Board Level=dino(\d+)(?::\d+)?$ | Pantano del jurásico | Día $1
+regex:state:Board Level=modern(\d+)(?::\d+)?$ | Tiempos modernos | Día $1
+regex:state:Board Level=modern_zomboss_(\d+)(?::\d+)?$ | Tiempos modernos | Contra el Dr. Zombi ($1)
 
 regex:state:Board Level=tutorial(\d+)(?::\d+)?$ | Casa del Jugador | Tutorial - Día $1
 regex:state:Board Level=intro(\d+)(?::\d+)?$ | Casa del Jugador | Introducción $1
-regex:state:Board Level=goldbloom(\d+)$ | Misión Épica | Florecimiento Dorado - Paso $1
-regex:state:Board Level=challenge_levels[/\\]egypt[/\\]cl_egypt(\d+)$ | Tronco de Viaje | Antiguo Egipto - Nivel $1
-regex:state:Board Level=challenge_levels[/\\]premiumquest_[^/\\]+_(\d+)$ | Misión Épica | Planta Premium - Paso $1
-regex:state:Board Level=challenge_levels[/\\].*$ | Tronco de Viaje | Jugando una misión
-regex:state:Board Level=lod_.*$ | Fiesta de Piñatas | En partida
+regex:state:Board Level=goldbloom(\d+)$ | Misión épica | Florecimiento dorado - Paso $1
+regex:state:Board Level=challenge_levels[/\\]egypt[/\\]cl_egypt(\d+)$ | Tronco de viaje | Antiguo Egipto - Nivel $1
+regex:state:Board Level=challenge_levels[/\\]premiumquest_[^/\\]+_(\d+)$ | Misión épica | Planta Premium - Paso $1
+regex:state:Board Level=challenge_levels[/\\].*$ | Tronco de viaje | Jugando una misión
+regex:state:Board Level=lod_.*$ | Fiesta de piñatas | En partida
 
 ; === 3. FIN DE NIVEL (Recogiendo premio) ===
 Play_WinMusic | Nivel completado | Recogiendo recompensa
@@ -102,7 +102,7 @@ state:GameStateMgr State=GAME_JoustLoadDashboard | Batallaz | En la arena
 
 rsb:ZenGardenGroup_ | Jardín Zen | Cuidando las plantas
 rsb:DelayLoad_Background_Zen | Jardín Zen | Cuidando las plantas
-rsb:UI_Quests_ | Tronco de Viaje | Viendo misiones
+rsb:UI_Quests_ | Tronco de viaje | Viendo misiones
 rsb:UI_VaseBreakerMenu_ | Rompejarrones | Eligiendo nivel
 temp:state:Dialog=PinataReward | Recompensas | Abriendo piñata
 temp:state:Dialog=PVZ2UIPinataRewardDialog | Recompensas | Abriendo piñata
@@ -113,28 +113,28 @@ temp:rsb:PrizePinata_ | Recompensas | Abriendo piñata
 ; === 5. MAPAS DE MUNDOS ===
 state:UniverseMap Shown=true | En el mapa | Eligiendo mundo
 state:WorldMap Current World=egypt | En el mapa | Antiguo Egipto
-state:WorldMap Current World=pirate | En el mapa | Mares Piratas
+state:WorldMap Current World=pirate | En el mapa | Mares piratas
 state:WorldMap Current World=cowboy | En el mapa | Salvaje Oeste
-state:WorldMap Current World=future | En el mapa | Futuro Lejano
+state:WorldMap Current World=future | En el mapa | Futuro lejano
 state:WorldMap Current World=dark | En el mapa | Edad Oscura
-state:WorldMap Current World=beach | En el mapa | Playa de la Gran Ola
-state:WorldMap Current World=iceage | En el mapa | Cuevas Congeladas
+state:WorldMap Current World=beach | En el mapa | Playa de la gran ola
+state:WorldMap Current World=iceage | En el mapa | Cuevas congeladas
 state:WorldMap Current World=lostcity | En el mapa | Ciudad Perdida
-state:WorldMap Current World=eighties | En el mapa | Vueltacasete de Neón
-state:WorldMap Current World=dino | En el mapa | Pantano del Jurásico
-state:WorldMap Current World=modern | En el mapa | Tiempos Modernos
+state:WorldMap Current World=eighties | En el mapa | Vueltacasete de neón
+state:WorldMap Current World=dino | En el mapa | Pantano del jurásico
+state:WorldMap Current World=modern | En el mapa | Tiempos modernos
 
 rsb:WorldMap_Egypt_ | En el mapa | Antiguo Egipto
-rsb:WorldMap_Pirate_ | En el mapa | Mares Piratas
+rsb:WorldMap_Pirate_ | En el mapa | Mares piratas
 rsb:WorldMap_Cowboy_ | En el mapa | Salvaje Oeste
-rsb:WorldMap_Future_ | En el mapa | Futuro Lejano
+rsb:WorldMap_Future_ | En el mapa | Futuro lejano
 rsb:WorldMap_Dark_ | En el mapa | Edad Oscura
-rsb:WorldMap_Beach_ | En el mapa | Playa de la Gran Ola
-rsb:WorldMap_Iceage_ | En el mapa | Cuevas Congeladas
+rsb:WorldMap_Beach_ | En el mapa | Playa de la gran ola
+rsb:WorldMap_Iceage_ | En el mapa | Cuevas congeladas
 rsb:WorldMap_Lostcity_ | En el mapa | Ciudad Perdida
-rsb:WorldMap_Eighties_ | En el mapa | Vueltacasete de Neón
-rsb:WorldMap_Dino_ | En el mapa | Pantano del Jurásico
-rsb:WorldMap_Modern_ | En el mapa | Tiempos Modernos
+rsb:WorldMap_Eighties_ | En el mapa | Vueltacasete de neón
+rsb:WorldMap_Dino_ | En el mapa | Pantano del jurásico
+rsb:WorldMap_Modern_ | En el mapa | Tiempos modernos
 ; rsb:UI_World_Preview_ | En el mapa | Explorando mundos
 ; rsb:UI_Universe_ | En el mapa | Eligiendo mundo
 rsb:UI_MainMenu_ | Plants vs. Zombies 2 | En el menú principal

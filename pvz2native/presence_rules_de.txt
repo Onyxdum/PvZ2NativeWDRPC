@@ -14,29 +14,29 @@ regex:state:Board Level=vasebreaker_endless$ | Vasenbrecher | Endlosmodus
 regex:state:Board Level=vasebreaker_tutorial(\d*)(?::\d+)?$ | Vasenbrecher | Tutorial $1
 regex:state:Board Level=vasebreaker_([^/\\]+)$ | Vasenbrecher | Level $1
 
-regex:state:Board Level=egypt_dangerroom:(\d+)$ | Endloszone | Pyramide der Verdammnis - Level $1
-regex:state:Board Level=pirate_dangerroom:(\d+)$ | Endloszone | Totenmannskiste - Level $1
-regex:state:Board Level=cowboy_dangerroom:(\d+)$ | Endloszone | Tafelberg des Bösen - Level $1
-regex:state:Board Level=future_dangerroom:(\d+)$ | Endloszone | Schrecken der Zukunft - Level $1
-regex:state:Board Level=dark_dangerroom:(\d+)$ | Endloszone | Arthurs Herausforderung - Level $1
-regex:state:Board Level=beach_dangerroom:(\d+)$ | Endloszone | Tiki-Fackler - Level $1
-regex:state:Board Level=iceage_dangerroom:(\d+)$ | Endloszone | Eisiges Schlachtfeld - Level $1
-regex:state:Board Level=lostcity_dangerroom:(\d+)$ | Endloszone | Tempel der Untoten - Level $1
-regex:state:Board Level=eighties_dangerroom:(\d+)$ | Endloszone | Greatest Hits - Level $1
-regex:state:Board Level=dino_dangerroom:(\d+)$ | Endloszone | La-Brainsa-Teergruben - Level $1
-regex:state:Board Level=modern_dangerroom:(\d+)$ | Endloszone | Schnellstraße zur Gefahrenzentrale - Level $1
+regex:state:Board Level=egypt_dangerroom:(\d+)$ | Endlos-Zone | Pyramide der Verdammnis - Level $1
+regex:state:Board Level=pirate_dangerroom:(\d+)$ | Endlos-Zone | Totenmannskiste - Level $1
+regex:state:Board Level=cowboy_dangerroom:(\d+)$ | Endlos-Zone | Tafelberg des Bösen - Level $1
+regex:state:Board Level=future_dangerroom:(\d+)$ | Endlos-Zone | Schrecken der Zukunft - Level $1
+regex:state:Board Level=dark_dangerroom:(\d+)$ | Endlos-Zone | Arthurs Herausforderung - Level $1
+regex:state:Board Level=beach_dangerroom:(\d+)$ | Endlos-Zone | Tiki-Fackler - Level $1
+regex:state:Board Level=iceage_dangerroom:(\d+)$ | Endlos-Zone | Eisiges Schlachtfeld - Level $1
+regex:state:Board Level=lostcity_dangerroom:(\d+)$ | Endlos-Zone | Tempel der Untoten - Level $1
+regex:state:Board Level=eighties_dangerroom:(\d+)$ | Endlos-Zone | Greatest Hits - Level $1
+regex:state:Board Level=dino_dangerroom:(\d+)$ | Endlos-Zone | La-Brainsa-Teergruben - Level $1
+regex:state:Board Level=modern_dangerroom:(\d+)$ | Endlos-Zone | Schnellstraße zur Gefahrenzentrale - Level $1
 
-state:Board Level=egypt_dangerroom | Endloszone | Pyramide der Verdammnis (Altes Ägypten)
-state:Board Level=pirate_dangerroom | Endloszone | Totenmannskiste (Piratensee)
-state:Board Level=cowboy_dangerroom | Endloszone | Tafelberg des Bösen (Wilder Westen)
-state:Board Level=future_dangerroom | Endloszone | Schrecken der Zukunft (Ferne Zukunft)
-state:Board Level=dark_dangerroom | Endloszone | Arthurs Herausforderung (Mittelalter)
-state:Board Level=beach_dangerroom | Endloszone | Tiki-Fackler (Riesenwellen-Strand)
-state:Board Level=iceage_dangerroom | Endloszone | Eisiges Schlachtfeld (Frostbeulen-Höhlen)
-state:Board Level=lostcity_dangerroom | Endloszone | Tempel der Untoten (Verlorene Stadt)
-state:Board Level=eighties_dangerroom | Endloszone | Greatest Hits (Neon-Mixtape-Tour)
-state:Board Level=dino_dangerroom | Endloszone | La-Brainsa-Teergruben (Jurassisches Moor)
-state:Board Level=modern_dangerroom | Endloszone | Schnellstraße zur Gefahrenzentrale (Moderne)
+state:Board Level=egypt_dangerroom | Endlos-Zone | Pyramide der Verdammnis (Altes Ägypten)
+state:Board Level=pirate_dangerroom | Endlos-Zone | Totenmannskiste (Piratensee)
+state:Board Level=cowboy_dangerroom | Endlos-Zone | Tafelberg des Bösen (Wilder Westen)
+state:Board Level=future_dangerroom | Endlos-Zone | Schrecken der Zukunft (Ferne Zukunft)
+state:Board Level=dark_dangerroom | Endlos-Zone | Arthurs Herausforderung (Mittelalter)
+state:Board Level=beach_dangerroom | Endlos-Zone | Tiki-Fackler (Riesenwellen-Strand)
+state:Board Level=iceage_dangerroom | Endlos-Zone | Eisiges Schlachtfeld (Frostbeulen-Höhlen)
+state:Board Level=lostcity_dangerroom | Endlos-Zone | Tempel der Untoten (Verlorene Stadt)
+state:Board Level=eighties_dangerroom | Endlos-Zone | Greatest Hits (Neon-Mixtape-Tour)
+state:Board Level=dino_dangerroom | Endlos-Zone | La-Brainsa-Teergruben (Jurassisches Moor)
+state:Board Level=modern_dangerroom | Endlos-Zone | Schnellstraße zur Gefahrenzentrale (Moderne)
 
 ; === 1.1 BOSS-LEVEL (Dr. Zomboss / Zombots) ===
 regex:state:Board Level=egypt25(?::\d+)?$ | Altes Ägypten | Zombot-Sphinxinator
@@ -81,10 +81,10 @@ regex:state:Board Level=modern_zomboss_(\d+)(?::\d+)?$ | Moderne | Gegen Dr. Zom
 
 regex:state:Board Level=tutorial(\d+)(?::\d+)?$ | Haus des Spielers | Tutorial - Tag $1
 regex:state:Board Level=intro(\d+)(?::\d+)?$ | Haus des Spielers | Einführung $1
-regex:state:Board Level=goldbloom(\d+)$ | Epische Quest | Goldblüte - Schritt $1
+regex:state:Board Level=goldbloom(\d+)$ | Epischer Auftrag | Goldblüte - Stufe $1
 regex:state:Board Level=challenge_levels[/\\]egypt[/\\]cl_egypt(\d+)$ | Reiseklotz | Altes Ägypten - Level $1
-regex:state:Board Level=challenge_levels[/\\]premiumquest_[^/\\]+_(\d+)$ | Epische Quest | Premium-Pflanze - Schritt $1
-regex:state:Board Level=challenge_levels[/\\].*$ | Reiseklotz | Spielt eine Quest
+regex:state:Board Level=challenge_levels[/\\]premiumquest_[^/\\]+_(\d+)$ | Epischer Auftrag | Premium-Pflanze - Stufe $1
+regex:state:Board Level=challenge_levels[/\\].*$ | Reiseklotz | Spielt einen Auftrag
 regex:state:Board Level=lod_.*$ | Piñata-Party | Im Spiel
 
 ; === 2. FALLBACK AUS SPEICHERDATEI ===
@@ -100,14 +100,14 @@ state:GameStateMgr State=GAME_Almanac | Im Lexikon | Pflanzen und Zombies ansehe
 state:GameStateMgr State=GAME_Store | Im Laden | Upgrades und Pflanzen
 state:GameStateMgr State=GAME_ZenGarden | Zen-Garten | Pflanzen pflegen
 state:GameStateMgr State=GAME_ArcadeMenu | Vasenbrecher | Level auswählen
-state:ArcadeMenu Shown=true | Vasenbrecher | Level wählen
+state:ArcadeMenu Shown=true | Vasenbrecher | Level auswählen
 state:GameStateMgr State=GAME_MainMenu | Plants vs. Zombies 2 | Im Hauptmenü
 state:GameStateMgr State=GAME_JoustOrAdventureSelector | Hauptmenü | Spielmodus wählen
 state:GameStateMgr State=GAME_JoustLoadDashboard | Battlez | In der Arena
 
 rsb:ZenGardenGroup_ | Zen-Garten | Pflanzen pflegen
 rsb:DelayLoad_Background_Zen | Zen-Garten | Pflanzen pflegen
-rsb:UI_Quests_ | Reiseklotz | Quests ansehen
+rsb:UI_Quests_ | Reiseklotz | Aufträge ansehen
 temp:rsb:UI_Almanac_Almanac_ | Im Lexikon | Pflanzen und Zombies ansehen
 temp:state:Dialog=PinataReward | Belohnungen | Piñata öffnen
 temp:state:Dialog=PVZ2UIPinataRewardDialog | Belohnungen | Piñata öffnen

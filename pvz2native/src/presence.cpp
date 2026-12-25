@@ -94,8 +94,13 @@ struct Activity {
     std::string large_text;
     std::string small_image;
     std::string small_text;
+    int type = 0;                       /* 0 playing, 2 listening */
+    std::int64_t from = 0, until = 0;   /* a song's start and end (Unix time); 0 = since the game was opened */
     bool operator==(const Activity &o) const {
-        return details == o.details && state == o.state &&
+        /* The song's times are worked out again on every look: a second or two apart is the same moment. */
+        auto same = [](std::int64_t a, std::int64_t b) { return a - b <= 2 && b - a <= 2; };
+        return type == o.type && same(from, o.from) && same(until, o.until) &&
+               details == o.details && state == o.state &&
                large_image == o.large_image && large_text == o.large_text &&
                small_image == o.small_image && small_text == o.small_text;
     }
@@ -247,7 +252,7 @@ static const PresStrings kPresEN = {
 static const PresStrings kPresES = {
     "presence_rules_es.txt", "En el menú principal", "Nivel completado", "Recogiendo recompensa",
     "Fase", "Eligiendo plantas", "En pausa",
-    "En el mapa", "En el Almanaque", "En la Tienda", "Jardín Zen", "Tronco de Viaje",
+    "En el mapa", "En el Almanaque", "En la Tienda", "Jardín Zen", "Tronco de viaje",
     "Viendo misiones", "Viendo los créditos",
     "Modo Sandbox", "Jugando nivel personalizado", "Configurando Sandbox"
 };
@@ -262,11 +267,11 @@ static const PresStrings kPresDE = {
     "presence_rules_de.txt", "Im Hauptmenü", "Level abgeschlossen", "Belohnung einsammeln",
     "Phase", "Pflanzenauswahl", "Pausiert",
     "Auf der Weltkarte", "Im Lexikon", "Im Laden", "Zen-Garten", "Reiseklotz",
-    "Sieht Quests an", "Sieht den Abspann",
+    "Sieht Aufträge an", "Sieht den Abspann",
     "Sandbox-Modus", "Spielt eigenes Level", "Konfiguriert Sandbox"
 };
 static const PresStrings kPresPT = {
-    "presence_rules_pt.txt", "No menu principal", "Nível concluído", "Coletando recompensa",
+    "presence_rules_pt.txt", "No menu principal", "Fase concluída", "Coletando recompensa",
     "Fase", "Escolhendo plantas", "Em pausa",
     "No mapa", "No Almanaque", "Na Loja", "Jardim Zen", "Diário de Viagem",
     "Vendo missões", "Vendo os créditos",
@@ -275,7 +280,7 @@ static const PresStrings kPresPT = {
 static const PresStrings kPresIT = {
     "presence_rules_it.txt", "Nel menu principale", "Livello completato", "Riscossione ricompensa",
     "Fase", "Scelta delle piante", "In pausa",
-    "Sulla mappa", "Nell'Almanacco", "Nel Negozio", "Giardino zen", "Diario di viaggio",
+    "Sulla mappa", "Nell'Enciclopedia", "Nel Negozio", "Giardino zen", "Diario di viaggio",
     "Guardando le missioni", "Guardando i crediti",
     "Modalità Sandbox", "Gioca un livello personalizzato", "Configurazione Sandbox"
 };
@@ -291,7 +296,35 @@ const PresStrings *pres_str() {
     }
 }
 
+#include "presence_old_rules.h"
+
+/* "es" for .../presence_rules_es.txt (and presence_rules.txt, its old name); empty for any other file. */
+std::string rules_language(const std::string &path) {
+    const std::string name = lower(path.substr(path.find_last_of("/\\") + 1));
+    if (name == "presence_rules.txt") return "es";
+    for (const char *l : {"en", "es", "fr", "de", "pt", "it"})
+        if (name == std::string("presence_rules_") + l + ".txt") return l;
+    return {};
+}
+
+/* An update keeps the player's rules files, old texts included. A rule still exactly as some release had it gets
+ * the text it has now; one the player changed is left alone. The file itself is not touched. */
+bool renew_rule(const std::string &lang, const std::string &pattern, std::string &details, std::string &state) {
+    std::uint64_t h = 0xcbf29ce484222325ull;
+    for (const char ch : lang + " | " + pattern + " | " + details + " | " + state)
+        h = (h ^ (unsigned char)ch) * 0x100000001b3ull;
+    for (const OldRule &o : kOldRules) {
+        if (o.was != h) continue;
+        details = o.details;
+        state = o.state;
+        return true;
+    }
+    return false;
+}
+
 std::vector<Rule> load_rules(const std::string &path, Activity &def) {
+    const std::string lang = rules_language(path);
+    int renewed = 0;
     std::vector<Rule> rules;
     def = Activity{"Plants vs. Zombies 2", pres_str()->main_menu};
 
@@ -346,6 +379,7 @@ std::vector<Rule> load_rules(const std::string &path, Activity &def) {
         Rule r;
         r.details = parts[1];
         r.state = parts.size() > 2 ? parts[2] : "";
+        if (!lang.empty() && renew_rule(lang, parts[0], r.details, r.state)) ++renewed;
         std::string pat = parts[0];
         if (pat.rfind("temp:", 0) == 0) {
             r.is_temp = true;
@@ -364,6 +398,7 @@ std::vector<Rule> load_rules(const std::string &path, Activity &def) {
         }
         rules.push_back(std::move(r));
     }
+    if (renewed > 0) std::printf("[discord] %d rule(s) of an older version shown with their new text\n", renewed);
     return rules;
 }
 
@@ -742,9 +777,9 @@ void report_join(std::string secret, bool renewed = false) {
     if (game_is_661())
         join_toast(fmt1(L6("You joined %s: open Battlez and press Play to face each other live",
                            "Te has unido a %s: entra en Batallaz y pulsa Jugar para enfrentaros en directo",
-                           "Tu as rejoint %s : ouvre Battlez et appuie sur Jouer pour vous affronter en direct",
+                           "Tu as rejoint %s : ouvre Baztons et appuie sur Jouer pour vous affronter en direct",
                            "Du bist %s beigetreten: Öffne Battlez und drücke Spielen für ein Live-Duell",
-                           "Você entrou com %s: abra o Battlez e toque em Jogar para se enfrentarem ao vivo",
+                           "Você entrou com %s: abra o Batalhaz e toque em Jogar para se enfrentarem ao vivo",
                            "Ti sei unito a %s: apri Battlez e premi Gioca per sfidarvi in diretta"),
                         who));
     else
@@ -801,7 +836,13 @@ std::string activity_json(const Activity *a, std::int64_t start, unsigned nonce,
     if (a) {
         j += ",\"activity\":{\"details\":\"" + json_escape(clip(a->details, kFieldMax)) + "\"";
         if (!a->state.empty()) j += ",\"state\":\"" + json_escape(clip(a->state, kFieldMax)) + "\"";
-        j += ",\"timestamps\":{\"start\":" + std::to_string((long long)start) + "}";
+        if (a->type != 0) j += ",\"type\":" + std::to_string(a->type);
+        if (a->until != 0) {
+            j += ",\"timestamps\":{\"start\":" + std::to_string((long long)a->from) + ",\"end\":" +
+                 std::to_string((long long)a->until) + "}";
+        } else if (a->type == 0) {
+            j += ",\"timestamps\":{\"start\":" + std::to_string((long long)start) + "}";
+        }
         if (!a->large_image.empty()) {
             j += ",\"assets\":{\"large_image\":\"" + json_escape(a->large_image) + "\"";
             if (!a->large_text.empty()) {
@@ -889,44 +930,53 @@ void resolve_activity_assets(Activity &act, const std::string &cur_level, const 
         matches("temps modernes") || matches("moderne") || matches("vida moderna") ||
         matches("tempi moderni")) {
         icon_key = "tiempos_modernos";
-        world_name = (g_lang == PresLang::ES) ? "Tiempos Modernos" : "Modern Day";
+        world_name = L6("Modern Day", "Tiempos modernos", "Temps modernes", "Moderne", "Vida Moderna",
+                        "Tempi moderni");
     } else if (matches("lostcity") || matches("ciudad perdida") || matches("lost city") ||
                matches("perdue") || matches("perduta") || matches("verlorene stadt") ||
                matches("cidade perdida")) {
         icon_key = "ciudad_perdida";
-        world_name = (g_lang == PresLang::ES) ? "Ciudad Perdida" : "Lost City";
+        world_name = L6("Lost City", "Ciudad Perdida", "Cité perdue", "Verlorene Stadt", "Cidade Perdida",
+                        "Città perduta");
     } else if (matches("iceage") || matches("cuevas congeladas") || matches("frostbite caves") ||
                matches("grottes glaciaires") || matches("frostbeulen") || matches("geladura") ||
                matches("grotte congelate")) {
         icon_key = "cuevas_congeladas";
-        world_name = (g_lang == PresLang::ES) ? "Cuevas Congeladas" : "Frostbite Caves";
+        world_name = L6("Frostbite Caves", "Cuevas congeladas", "Grottes glaciaires", "Frostbeulen-Höhlen",
+                        "Cavernas da Geladura", "Grotte congelate");
     } else if (matches("dark") || matches("edad oscura") || matches("dark ages") ||
                matches("tenebres") || matches("mittelalter") ||
                matches("idade das trevas") || matches("secoli bui")) {
         icon_key = "edad_oscura";
-        world_name = (g_lang == PresLang::ES) ? "Edad Oscura" : "Dark Ages";
+        world_name = L6("Dark Ages", "Edad Oscura", "L'Âge des ténèbres", "Mittelalter", "Idade das Trevas",
+                        "Secoli bui");
     } else if (matches("future") || matches("futuro lejano") || matches("far future") ||
                matches("futur") || matches("ferne zukunft") ||
                matches("futuro distante") || matches("futuro lontano")) {
         icon_key = "futuro_lejano";
-        world_name = (g_lang == PresLang::ES) ? "Futuro Lejano" : "Far Future";
+        world_name = L6("Far Future", "Futuro lejano", "Futur éloigné", "Ferne Zukunft", "Futuro Distante",
+                        "Futuro lontano");
     } else if (matches("dino") || matches("pantano") || matches("jurassic") ||
                matches("jurassisches") || matches("juras") || matches("giurassico")) {
         icon_key = "pantano_jurasico";
-        world_name = (g_lang == PresLang::ES) ? "Pantano del Jurásico" : "Jurassic Marsh";
+        world_name = L6("Jurassic Marsh", "Pantano del jurásico", "Jurassic Mare", "Jurassisches Moor",
+                        "Pântano Jurássico", "Pantano giurassico");
     } else if (matches("beach") || matches("playa") || matches("big wave") ||
                matches("deferlantes") || matches("riesenwellen") ||
                matches("boa onda") || matches("spiaggia")) {
         icon_key = "playa_gran_ola";
-        world_name = (g_lang == PresLang::ES) ? "Playa de la Gran Ola" : "Big Wave Beach";
+        world_name = L6("Big Wave Beach", "Playa de la gran ola", "Plage des déferlantes", "Riesenwellen-Strand",
+                        "Praia da Boa Onda", "Grande orda sulla spiaggia");
     } else if (matches("eighties") || matches("vueltacasete") || matches("neon mixtape") ||
                matches("fluotonik") || matches("neon-mixtape") || matches("idade da juba") ||
                matches("discomix")) {
         icon_key = "vueltacasete_neon";
-        world_name = (g_lang == PresLang::ES) ? "Vueltacasete de Neón" : "Neon Mixtape Tour";
+        world_name = L6("Neon Mixtape Tour", "Vueltacasete de neón", "Tournée Fluotonik", "Neon-Mixtape-Tour",
+                        "Turnê Idade da Juba", "Neon Discomix Tour");
     } else if (lvl_low.rfind("lod_", 0) == 0 || matches("pinata") || matches("piñata")) {
         icon_key = "fiesta_pinatas";
-        world_name = (g_lang == PresLang::ES) ? "Fiesta de Piñatas" : "Piñata Party";
+        world_name = L6("Piñata Party", "Fiesta de piñatas", "Partie de piñata", "Piñata-Party", "Festa Piñata",
+                        "Party della Piñata");
     } else if (matches("egypt") || matches("egipto") ||
                matches("pirate") || matches("pirata") ||
                matches("cowboy") || matches("oeste") || matches("west") ||
@@ -935,13 +985,17 @@ void resolve_activity_assets(Activity &act, const std::string &cur_level, const 
         icon_key = "mundos_no_mencionados";
         if (matches("egypt") || matches("egipto")) {
             icon_key = "antiguo_egipto"; /* its own picture (the mummy zombie) */
-            world_name = (g_lang == PresLang::ES) ? "Antiguo Egipto" : "Ancient Egypt";
+            world_name = L6("Ancient Egypt", "Antiguo Egipto", "Égypte antique", "Altes Ägypten", "Egito Antigo",
+                            "Antico Egitto");
         } else if (matches("pirate") || matches("pirata")) {
-            world_name = (g_lang == PresLang::ES) ? "Mares Piratas" : "Pirate Seas";
+            world_name = L6("Pirate Seas", "Mares piratas", "Mers pirates", "Piratensee", "Mar dos Piratas",
+                            "Mari dei pirati");
         } else if (matches("cowboy") || matches("oeste") || matches("west")) {
-            world_name = (g_lang == PresLang::ES) ? "Salvaje Oeste" : "Wild West";
+            world_name = L6("Wild West", "Salvaje Oeste", "Far West", "Wilder Westen", "Velho Oeste",
+                            "Selvaggio west");
         } else {
-            world_name = (g_lang == PresLang::ES) ? "Mundo Clásico" : "Classic World";
+            world_name = L6("Classic World", "Mundo clásico", "Monde classique", "Klassische Welt",
+                            "Mundo Clássico", "Mondo classico");
         }
     }
 
@@ -959,36 +1013,40 @@ void resolve_activity_assets(Activity &act, const std::string &cur_level, const 
         st_low.find("recompensa") != std::string::npos ||
         st_low.find("reward") != std::string::npos) {
         act.small_image = get_icon_uri("recompensa");
-        act.small_text = (g_lang == PresLang::ES) ? "Recompensa" : "Reward";
+        act.small_text = L6("Reward", "Recompensa", "Récompense", "Belohnung", "Recompensa", "Ricompensa");
     } else if (det_low.find("tronco") != std::string::npos ||
                det_low.find("travel log") != std::string::npos ||
                det_low.find("carnet de voyage") != std::string::npos ||
                det_low.find("reiseklotz") != std::string::npos ||
                det_low.find("diario di viaggio") != std::string::npos ||
-               det_low.find("diÃ¡rio de viagem") != std::string::npos ||
+               det_low.find("diário de viagem") != std::string::npos ||
                lvl_low.find("challenge_levels") != std::string::npos) {
         act.small_image = get_icon_uri("tronco_viaje");
-        act.small_text = (g_lang == PresLang::ES) ? "Tronco de Viaje" : "Travel Log";
-    } else if (det_low.find("jardÃ­n zen") != std::string::npos ||
+        act.small_text = L6("Travel Log", "Tronco de viaje", "Carnet de voyage", "Reiseklotz",
+                             "Diário de Viagem", "Diario di viaggio");
+    } else if (det_low.find("jardín zen") != std::string::npos ||
                det_low.find("jardin zen") != std::string::npos ||
                det_low.find("zen garden") != std::string::npos ||
                det_low.find("zen-garten") != std::string::npos ||
+               det_low.find("jardim zen") != std::string::npos ||
+               det_low.find("giardino zen") != std::string::npos ||
                st_low.find("cuidando las plantas") != std::string::npos) {
         act.small_image = get_icon_uri("jardin_zen");
-        act.small_text = (g_lang == PresLang::ES) ? "JardÃ­n Zen" : "Zen Garden";
+        act.small_text = L6("Zen Garden", "Jardín Zen", "Jardin zen", "Zen-Garten", "Jardim Zen", "Giardino zen");
     } else if (lvl_low.find("vasebreaker") != std::string::npos ||
                det_low.find("rompejarrones") != std::string::npos ||
                det_low.find("vasebreaker") != std::string::npos ||
                det_low.find("vasenbrecher") != std::string::npos ||
-               det_low.find("casse-vase") != std::string::npos ||
+               det_low.find("briseur de vase") != std::string::npos ||
                det_low.find("spaccavasi") != std::string::npos ||
                det_low.find("quebravaso") != std::string::npos) {
         act.small_image = get_icon_uri("rompejarrones");
-        act.small_text = (g_lang == PresLang::ES) ? "Rompejarrones" : "Vasebreaker";
+        act.small_text = L6("Vasebreaker", "Rompejarrones", "Briseur de vase", "Vasenbrecher", "Quebravaso",
+                             "Spaccavasi");
     } else if (det_low.find("almanaque") != std::string::npos ||
                det_low.find("almanac") != std::string::npos ||
                det_low.find("almanach") != std::string::npos ||
-               det_low.find("almanacco") != std::string::npos ||
+               det_low.find("enciclopedia") != std::string::npos ||
                det_low.find("lexikon") != std::string::npos ||
                st_low.find("plantas y zombis") != std::string::npos ||
                st_low.find("suburban almanac") != std::string::npos ||
@@ -997,11 +1055,59 @@ void resolve_activity_assets(Activity &act, const std::string &cur_level, const 
         act.small_text = (g_lang == PresLang::ES || g_lang == PresLang::PT) ? "Almanaque" :
                          (g_lang == PresLang::DE) ? "Lexikon" :
                          (g_lang == PresLang::FR) ? "Almanach" :
-                         (g_lang == PresLang::IT) ? "Almanacco" : "Almanac";
+                         (g_lang == PresLang::IT) ? "Enciclopedia" : "Almanac";
     } else {
         act.small_image.clear();
         act.small_text.clear();
     }
+}
+
+/* What the Jukebox is doing (pvz2_presence_set_jukebox). */
+struct JukeboxNow {
+    int state = PVZ2_JUKEBOX_CLOSED;
+    std::string song, world, world_en;
+    double position = 0, total = 0;
+    std::int64_t from = 0;
+};
+std::mutex g_jukebox_mu;
+JukeboxNow g_jukebox;
+
+/* The presence for it; false while it is closed. */
+bool jukebox_activity(Activity &act) {
+    JukeboxNow now;
+    {
+        std::lock_guard<std::mutex> lk(g_jukebox_mu);
+        now = g_jukebox;
+    }
+    if (now.state == PVZ2_JUKEBOX_CLOSED) return false;
+    act = Activity{};
+    act.details = now.world_en; /* only to find the world's picture */
+    resolve_activity_assets(act, {}, {}, false);
+    act.small_image.clear();
+    act.small_text.clear();
+    act.large_text = "PvZ2Native"; /* a third line under a song */
+    if (now.state == PVZ2_JUKEBOX_CHOOSING) {
+        act.details = "Jukebox";
+        act.state = L6("Picking a song", "Eligiendo una canción", "Choisit un morceau", "Wählt ein Lied",
+                       "Escolhendo uma música", "Sceglie un brano");
+        return true;
+    }
+    act.type = 2;
+    act.details = "Jukebox: " + now.song;
+    act.state = now.world;
+    if (now.state == PVZ2_JUKEBOX_PLAYING) {
+        if (now.total > 0) {
+            act.from = now.from;
+            act.until = now.from + (std::int64_t)(now.total + 0.5);
+        }
+        return true;
+    }
+    /* Discord cannot hold its bar still, so a paused song says where it is. */
+    const int at = (int)now.position, all = (int)now.total;
+    char t[48];
+    std::snprintf(t, sizeof(t), " (%d:%02d / %d:%02d)", at / 60, at % 60, all / 60, all % 60);
+    act.state = std::string(L6("Paused", "En pausa", "En pause", "Pausiert", "Em pausa", "In pausa")) + t + " - " + now.world;
+    return true;
 }
 
 /* Handshake; true once Discord answered READY. */
@@ -1097,9 +1203,9 @@ void handle_join_events(Ipc &ipc, unsigned &nonce) {
         if (game_is_661())
             join_toast(fmt1(L6("%s is joining: both of you open Battlez and press Play",
                                "%s se está uniendo: entrad los dos en Batallaz y pulsad Jugar",
-                               "%s te rejoint : ouvrez tous les deux Battlez et appuyez sur Jouer",
+                               "%s te rejoint : ouvrez tous les deux Baztons et appuyez sur Jouer",
                                "%s tritt bei: Öffnet beide Battlez und drückt Spielen",
-                               "%s está entrando: abram os dois o Battlez e toquem em Jogar",
+                               "%s está entrando: abram os dois o Batalhaz e toquem em Jogar",
                                "%s si sta unendo: aprite entrambi Battlez e premete Gioca"),
                             who));
         else
@@ -1715,6 +1821,7 @@ void worker() {
                 const std::string st_low = lower(desired.state);
                 const bool is_boss = (st_low.find("zombot") != std::string::npos ||
                                       st_low.find("zomboss") != std::string::npos ||
+                                      st_low.find("dr. zombi") != std::string::npos ||
                                       desired.state.find("Zumbô") != std::string::npos ||
                                       desired.state.find("Zumbão") != std::string::npos ||
                                       is_boss_level_id(current_level));
@@ -1723,7 +1830,7 @@ void worker() {
                     const bool is_eighties = is_eighties_boss ||
                                              (boss_name_detected == "eighties") ||
                                              (current_level.find("eighties") != std::string::npos) ||
-                                             (desired.state.find("Multiescenario") != std::string::npos) ||
+                                             (desired.state.find("multiescenario") != std::string::npos) ||
                                              (desired.state.find("Multi-stage") != std::string::npos) ||
                                              (desired.state.find("multipiste") != std::string::npos) ||
                                              (desired.state.find("Rampensau") != std::string::npos) ||
@@ -1732,23 +1839,49 @@ void worker() {
                     const int max_phases = (is_eighties || boss_phase > 3) ? 5 : 3;
                     const int cur_phase = (boss_phase > 0) ? (boss_phase > max_phases ? max_phases : boss_phase) : 1;
 
-                    if (is_eighties && current_level.rfind("modern", 0) == 0) {
-                        if (g_rules_path.find("_pt") != std::string::npos) desired.state = "Zumbô Multimistureba";
-                        else if (g_rules_path.find("_de") != std::string::npos) desired.state = "Zombot-Rampensau";
-                        else if (g_rules_path.find("_fr") != std::string::npos) desired.state = "Zombot multipiste";
-                        else if (g_rules_path.find("_it") != std::string::npos) desired.state = "Schiacciaverdure Multifasico Zombot";
-                        else if (g_rules_path.find("_en") != std::string::npos) desired.state = "Multi-stage Masher";
-                        else desired.state = "Zombot Machacante Multiescenario";
-                    } else if (!boss_name_detected.empty() && current_level.rfind("modern", 0) == 0) {
-                        if (boss_name_detected == "egypt") desired.state = "Zombot Esfinge Letal";
-                        else if (boss_name_detected == "pirate") desired.state = "Zombot Corsario";
-                        else if (boss_name_detected == "cowboy") desired.state = "Zombot Carro Blindado";
-                        else if (boss_name_detected == "future") desired.state = "Zombot Mañanatrón";
-                        else if (boss_name_detected == "dark") desired.state = "Zombot Dragón Oscuro";
-                        else if (boss_name_detected == "beach") desired.state = "Zombot Subtiburotrónico";
-                        else if (boss_name_detected == "iceage") desired.state = "Zombot Maestro del Colmillo 10.000 a.C.";
-                        else if (boss_name_detected == "lostcity") desired.state = "Zombot Góndola Aerostática";
-                        else if (boss_name_detected == "dino") desired.state = "Zombot Dinotrónico Mechasaurio";
+                    /* The bosses' names in the game (ZOMBIE_ZOMBOSSMECH_* in LAWNSTRINGS.TXT). */
+                    if (current_level.rfind("modern", 0) == 0) {
+                        if (is_eighties)
+                            desired.state = L6("Zombot Multi-stage Masher", "Zombot machacante multiescenario",
+                                               "Mixeur multipiste zombot", "Zombot-Rampensau",
+                                               "Zumbô Multimistureba", "Schiacciaverdure Multifasico Zombot");
+                        else if (boss_name_detected == "egypt")
+                            desired.state = L6("Zombot Sphinx-inator", "Esfinge letal Zombot",
+                                               "Sphinx-inateur zombot", "Zombot-Sphinxinator",
+                                               "Esfingenadora Zumbô", "Sfingificatore Zombot");
+                        else if (boss_name_detected == "pirate")
+                            desired.state = L6("Zombot Plank Walker", "Corsario Zombot", "Bateau pirate zombot",
+                                               "Zombot-Plankenläufer", "Prancha da Perdição Zumbô",
+                                               "Galeone pirata Zombot");
+                        else if (boss_name_detected == "cowboy")
+                            desired.state = L6("Zombot War Wagon", "Carro blindado Zombot",
+                                               "Wagonnet de guerre zombot", "Zombot-Kriegswagen",
+                                               "Carroça de Guerra Zumbô", "Carrozza da Guerra Zombot");
+                        else if (boss_name_detected == "future")
+                            desired.state = L6("Zombot Tomorrow-tron", "Zombot Mañanatrón", "Futurotron zombot",
+                                               "Zombot-Zukunftstron", "Zumbô Amanhãtron", "Domanitron Zombot");
+                        else if (boss_name_detected == "dark")
+                            desired.state = L6("Zombot Dark Dragon", "Zombot dragón oscuro",
+                                               "Dragons des ténèbres zombot", "Dunkler Zombot-Drache",
+                                               "Dragão das Trevas Zumbô", "Drago oscuro Zombot");
+                        else if (boss_name_detected == "beach")
+                            desired.state = L6("Zombot Sharktronic Sub", "Zombot subtiburotrónico",
+                                               "Sous-marin requintronique zombot", "Zombot-Hai-Tech-U-Boot",
+                                               "Subtubarãotrônico Zumbô", "Squaltronic Zombot");
+                        else if (boss_name_detected == "iceage")
+                            desired.state = L6("Zombot Tuskmaster 10,000 BC",
+                                               "Zombot Maestro del colmillo 10.000 a.C.",
+                                               "Zombot à défenses 10 000 av. J.-C.",
+                                               "Zombot-Stoßzahn-Meister 10.000 BC",
+                                               "Zumbô Mastermute 10.000 a.C.", "Zannatore Zombot 10.000 AC");
+                        else if (boss_name_detected == "lostcity")
+                            desired.state = L6("Zombot Aerostatic Gondola", "Zombot góndola aerostática",
+                                               "Gondole aérostatique zombot", "Zombot-Fluggondel",
+                                               "Gôndola Aerostática Zumbô", "Gondola aerostatica Zombot");
+                        else if (boss_name_detected == "dino")
+                            desired.state = L6("Zombot Dinotronic Mechasaur", "Zombot dinotrónico mechasaurio",
+                                               "Technodino Mécasaurus zombot", "Zombot-Dinotronik-Mechosaurus",
+                                               "Mastodrônico Zumbô", "Mechasauro giurassico Zombot");
                     }
                     std::string extra;
                     if (is_paused && is_chooser) {
@@ -1834,10 +1967,12 @@ void worker() {
 
         /* The secret appears once the friends worker has the invite code (or the account gets linked). */
         const std::string secret = join_secret();
-        if (ipc.is_open() && (!have_sent || desired != sent || secret != sent_secret) &&
+        Activity shown;
+        if (!jukebox_activity(shown)) shown = desired;
+        if (ipc.is_open() && (!have_sent || shown != sent || secret != sent_secret) &&
             Clock::now() - last_send >= std::chrono::milliseconds(kMinSendMs)) {
-            if (ipc.send(1, activity_json(&desired, start, nonce++, secret))) {
-                sent = desired;
+            if (ipc.send(1, activity_json(&shown, start, nonce++, secret))) {
+                sent = shown;
                 sent_secret = secret;
                 have_sent = true;
                 last_send = Clock::now();
@@ -1856,6 +1991,22 @@ void worker() {
 }  // namespace pvz2native
 
 extern "C" {
+
+void pvz2_presence_set_jukebox(int state, const char *song, const char *world, const char *world_en, double position,
+                               double total) {
+    using namespace pvz2native;
+    JukeboxNow now;
+    now.state = state;
+    now.song = song ? song : "";
+    now.world = world ? world : "";
+    now.world_en = world_en ? world_en : "";
+    now.position = position;
+    now.total = total;
+    const std::chrono::duration<double> t = std::chrono::system_clock::now().time_since_epoch();
+    now.from = (std::int64_t)(t.count() - position + 0.5);
+    std::lock_guard<std::mutex> lk(g_jukebox_mu);
+    g_jukebox = std::move(now);
+}
 
 void pvz2_presence_start(void) {
     using namespace pvz2native;

@@ -1,52 +1,52 @@
 ; === 1. NIVEAUX (Nouveaux et sauvegardes via Board Level) ===
-regex:state:Board Level=vasebreaker_egypt(?::\d+)?$ | Casse-vase | Égypte ancienne
-regex:state:Board Level=vasebreaker_pirate(?::\d+)?$ | Casse-vase | Mers pirates
-regex:state:Board Level=vasebreaker_cowboy(?::\d+)?$ | Casse-vase | Far West
-regex:state:Board Level=vasebreaker_future(?::\d+)?$ | Casse-vase | Futur éloigné
-regex:state:Board Level=vasebreaker_dark(?::\d+)?$ | Casse-vase | Moyen Âge
+regex:state:Board Level=vasebreaker_egypt(?::\d+)?$ | Briseur de vase | Égypte antique
+regex:state:Board Level=vasebreaker_pirate(?::\d+)?$ | Briseur de vase | Mers pirates
+regex:state:Board Level=vasebreaker_cowboy(?::\d+)?$ | Briseur de vase | Far West
+regex:state:Board Level=vasebreaker_future(?::\d+)?$ | Briseur de vase | Futur éloigné
+regex:state:Board Level=vasebreaker_dark(?::\d+)?$ | Briseur de vase | L'Âge des ténèbres
 regex:state:Board Level=vasebreaker_egypt(\d+)(?::\d+)?$ | Briseur de vase | Égypte antique - Niveau $1
 regex:state:Board Level=vasebreaker_pirate(\d+)(?::\d+)?$ | Briseur de vase | Mers pirates - Niveau $1
 regex:state:Board Level=vasebreaker_cowboy(\d+)(?::\d+)?$ | Briseur de vase | Far West - Niveau $1
 regex:state:Board Level=vasebreaker_future(\d+)(?::\d+)?$ | Briseur de vase | Futur éloigné - Niveau $1
-regex:state:Board Level=vasebreaker_dark(\d+)(?::\d+)?$ | Briseur de vase | L'âge des ténèbres - Niveau $1
-regex:state:Board Level=vasebreaker_endless:(\d+)$ | Briseur de vase | Mode infini - Niveau $1
-regex:state:Board Level=vasebreaker_endless$ | Briseur de vase | Mode infini
+regex:state:Board Level=vasebreaker_dark(\d+)(?::\d+)?$ | Briseur de vase | L'Âge des ténèbres - Niveau $1
+regex:state:Board Level=vasebreaker_endless:(\d+)$ | Briseur de vase | Mode sans fin - Niveau $1
+regex:state:Board Level=vasebreaker_endless$ | Briseur de vase | Mode sans fin
 regex:state:Board Level=vasebreaker_tutorial(\d*)(?::\d+)?$ | Briseur de vase | Didacticiel $1
 regex:state:Board Level=vasebreaker_([^/\\]+)$ | Briseur de vase | Niveau $1
 
-regex:state:Board Level=egypt_dangerroom:(\d+)$ | Zone infinie | Pyramide de la mort - Niveau $1
-regex:state:Board Level=pirate_dangerroom:(\d+)$ | Zone infinie | Butin du capitaine - Niveau $1
-regex:state:Board Level=cowboy_dangerroom:(\d+)$ | Zone infinie | Colline terrible - Niveau $1
-regex:state:Board Level=future_dangerroom:(\d+)$ | Zone infinie | Terreur du futur - Niveau $1
-regex:state:Board Level=dark_dangerroom:(\d+)$ | Zone infinie | Défi d'Arthur - Niveau $1
-regex:state:Board Level=beach_dangerroom:(\d+)$ | Zone infinie | Le tiki pyromane - Niveau $1
-regex:state:Board Level=iceage_dangerroom:(\d+)$ | Zone infinie | Bataille glacée - Niveau $1
-regex:state:Board Level=lostcity_dangerroom:(\d+)$ | Zone infinie | Temple fleuri - Niveau $1
-regex:state:Board Level=eighties_dangerroom:(\d+)$ | Zone infinie | Meilleurs tubes - Niveau $1
-regex:state:Board Level=dino_dangerroom:(\d+)$ | Zone infinie | Puits de goudron de La Cervela - Niveau $1
-regex:state:Board Level=modern_dangerroom:(\d+)$ | Zone infinie | Autoroute des dangers - Niveau $1
+regex:state:Board Level=egypt_dangerroom:(\d+)$ | Zone illimitée | Pyramide de la mort - Niveau $1
+regex:state:Board Level=pirate_dangerroom:(\d+)$ | Zone illimitée | Butin du capitaine - Niveau $1
+regex:state:Board Level=cowboy_dangerroom:(\d+)$ | Zone illimitée | Colline terrible - Niveau $1
+regex:state:Board Level=future_dangerroom:(\d+)$ | Zone illimitée | Terreur du futur - Niveau $1
+regex:state:Board Level=dark_dangerroom:(\d+)$ | Zone illimitée | Défi d'Arthur - Niveau $1
+regex:state:Board Level=beach_dangerroom:(\d+)$ | Zone illimitée | Tiki pyromane - Niveau $1
+regex:state:Board Level=iceage_dangerroom:(\d+)$ | Zone illimitée | Bataille glacée - Niveau $1
+regex:state:Board Level=lostcity_dangerroom:(\d+)$ | Zone illimitée | Temple fleuri - Niveau $1
+regex:state:Board Level=eighties_dangerroom:(\d+)$ | Zone illimitée | Meilleurs tubes - Niveau $1
+regex:state:Board Level=dino_dangerroom:(\d+)$ | Zone illimitée | Puits de goudron de La Cervela - Niveau $1
+regex:state:Board Level=modern_dangerroom:(\d+)$ | Zone illimitée | Autoroute des dangers - Niveau $1
 
-state:Board Level=egypt_dangerroom | Zone infinie | Pyramide de la mort (Égypte antique)
-state:Board Level=pirate_dangerroom | Zone infinie | Butin du capitaine (Mers pirates)
-state:Board Level=cowboy_dangerroom | Zone infinie | Colline terrible (Far West)
-state:Board Level=future_dangerroom | Zone infinie | Terreur du futur (Futur éloigné)
-state:Board Level=dark_dangerroom | Zone infinie | Défi d'Arthur (L'âge des ténèbres)
-state:Board Level=beach_dangerroom | Zone infinie | Le tiki pyromane (Plage des déferlantes)
-state:Board Level=iceage_dangerroom | Zone infinie | Bataille glacée (Grottes glaciaires)
-state:Board Level=lostcity_dangerroom | Zone infinie | Temple fleuri (Cité perdue)
-state:Board Level=eighties_dangerroom | Zone infinie | Meilleurs tubes (Tournée Fluotonik)
-state:Board Level=dino_dangerroom | Zone infinie | Puits de goudron de La Cervela (Jurassic Mare)
-state:Board Level=modern_dangerroom | Zone infinie | Autoroute des dangers (Temps modernes)
+state:Board Level=egypt_dangerroom | Zone illimitée | Pyramide de la mort (Égypte antique)
+state:Board Level=pirate_dangerroom | Zone illimitée | Butin du capitaine (Mers pirates)
+state:Board Level=cowboy_dangerroom | Zone illimitée | Colline terrible (Far West)
+state:Board Level=future_dangerroom | Zone illimitée | Terreur du futur (Futur éloigné)
+state:Board Level=dark_dangerroom | Zone illimitée | Défi d'Arthur (L'Âge des ténèbres)
+state:Board Level=beach_dangerroom | Zone illimitée | Tiki pyromane (Plage des déferlantes)
+state:Board Level=iceage_dangerroom | Zone illimitée | Bataille glacée (Grottes glaciaires)
+state:Board Level=lostcity_dangerroom | Zone illimitée | Temple fleuri (Cité perdue)
+state:Board Level=eighties_dangerroom | Zone illimitée | Meilleurs tubes (Tournée Fluotonik)
+state:Board Level=dino_dangerroom | Zone illimitée | Puits de goudron de La Cervela (Jurassic Mare)
+state:Board Level=modern_dangerroom | Zone illimitée | Autoroute des dangers (Temps modernes)
 
 ; === 1.1 NIVEAUX DE BOSS (Dr Zomboss / Zombots) ===
 regex:state:Board Level=egypt25(?::\d+)?$ | Égypte antique | Sphinx-inateur zombot
 regex:state:Board Level=pirate25(?::\d+)?$ | Mers pirates | Bateau pirate zombot
 regex:state:Board Level=cowboy25(?::\d+)?$ | Far West | Wagonnet de guerre zombot
 regex:state:Board Level=future25(?::\d+)?$ | Futur éloigné | Futurotron zombot
-regex:state:Board Level=dark20(?::\d+)?$ | L'âge des ténèbres | Dragons des ténèbres zombot
+regex:state:Board Level=dark20(?::\d+)?$ | L'Âge des ténèbres | Dragons des ténèbres zombot
 regex:state:Board Level=beach32(?::\d+)?$ | Plage des déferlantes | Sous-marin requintronique zombot
-regex:state:Board Level=iceage30(?::\d+)?$ | Grottes glaciaires | Zombot à défenses 10 000 av. J.-C.
-regex:state:Board Level=iceage32(?::\d+)?$ | Grottes glaciaires | Zombot à défenses 10 000 av. J.-C.
+regex:state:Board Level=iceage30(?::\d+)?$ | Grottes glaciaires | Zombot à défenses 10 000 av. J.-C.
+regex:state:Board Level=iceage32(?::\d+)?$ | Grottes glaciaires | Zombot à défenses 10 000 av. J.-C.
 regex:state:Board Level=lostcity32(?::\d+)?$ | Cité perdue | Gondole aérostatique zombot
 regex:state:Board Level=eighties32(?::\d+)?$ | Tournée Fluotonik | Mixeur multipiste zombot
 regex:state:Board Level=dino32(?::\d+)?$ | Jurassic Mare | Technodino Mécasaurus zombot
@@ -58,7 +58,7 @@ regex:state:Board Level=modern_zomboss_03_cowboy(?::\d+)?$ | Temps modernes | Wa
 regex:state:Board Level=modern_zomboss_04_future(?::\d+)?$ | Temps modernes | Futurotron zombot
 regex:state:Board Level=modern_zomboss_05_dark(?::\d+)?$ | Temps modernes | Dragons des ténèbres zombot
 regex:state:Board Level=modern_zomboss_06_beach(?::\d+)?$ | Temps modernes | Sous-marin requintronique zombot
-regex:state:Board Level=modern_zomboss_07_iceage(?::\d+)?$ | Temps modernes | Zombot à défenses 10 000 av. J.-C.
+regex:state:Board Level=modern_zomboss_07_iceage(?::\d+)?$ | Temps modernes | Zombot à défenses 10 000 av. J.-C.
 regex:state:Board Level=modern_zomboss_08_lostcity(?::\d+)?$ | Temps modernes | Gondole aérostatique zombot
 regex:state:Board Level=modern_zomboss_09_eighties(?::\d+)?$ | Temps modernes | Mixeur multipiste zombot
 regex:state:Board Level=modern_zomboss_10_dino(?::\d+)?$ | Temps modernes | Technodino Mécasaurus zombot
@@ -70,14 +70,14 @@ regex:state:Board Level=egypt(\d+)(?::\d+)?$ | Égypte antique | Jour $1
 regex:state:Board Level=pirate(\d+)(?::\d+)?$ | Mers pirates | Jour $1
 regex:state:Board Level=cowboy(\d+)(?::\d+)?$ | Far West | Jour $1
 regex:state:Board Level=future(\d+)(?::\d+)?$ | Futur éloigné | Jour $1
-regex:state:Board Level=dark(\d+)(?::\d+)?$ | L'âge des ténèbres | Nuit $1
+regex:state:Board Level=dark(\d+)(?::\d+)?$ | L'Âge des ténèbres | Nuit $1
 regex:state:Board Level=beach(\d+)(?::\d+)?$ | Plage des déferlantes | Jour $1
 regex:state:Board Level=iceage(\d+)(?::\d+)?$ | Grottes glaciaires | Jour $1
 regex:state:Board Level=lostcity(\d+)(?::\d+)?$ | Cité perdue | Jour $1
 regex:state:Board Level=eighties(\d+)(?::\d+)?$ | Tournée Fluotonik | Jour $1
 regex:state:Board Level=dino(\d+)(?::\d+)?$ | Jurassic Mare | Jour $1
 regex:state:Board Level=modern(\d+)(?::\d+)?$ | Temps modernes | Jour $1
-regex:state:Board Level=modern_zomboss_(\d+)(?::\d+)?$ | Temps modernes | Contre Dr Zomboss ($1)
+regex:state:Board Level=modern_zomboss_(\d+)(?::\d+)?$ | Temps modernes | Contre le Dr Zomboss ($1)
 
 regex:state:Board Level=tutorial(\d+)(?::\d+)?$ | Maison du joueur | Didacticiel - Jour $1
 regex:state:Board Level=intro(\d+)(?::\d+)?$ | Maison du joueur | Introduction $1
@@ -100,10 +100,10 @@ state:GameStateMgr State=GAME_Almanac | Dans l'Almanach | Consultation des plant
 state:GameStateMgr State=GAME_Store | Dans la Boutique | Améliorations et plantes
 state:GameStateMgr State=GAME_ZenGarden | Jardin zen | Soin des plantes
 state:GameStateMgr State=GAME_ArcadeMenu | Briseur de vase | Choix du niveau
-state:ArcadeMenu Shown=true | Casse-vase | Choix du niveau
+state:ArcadeMenu Shown=true | Briseur de vase | Choix du niveau
 state:GameStateMgr State=GAME_MainMenu | Plants vs. Zombies 2 | Dans le menu principal
 state:GameStateMgr State=GAME_JoustOrAdventureSelector | Menu Principal | Choix du mode de jeu
-state:GameStateMgr State=GAME_JoustLoadDashboard | Battlez | Dans l'arène
+state:GameStateMgr State=GAME_JoustLoadDashboard | Baztons | Dans l'arène
 
 rsb:ZenGardenGroup_ | Jardin zen | Soin des plantes
 rsb:DelayLoad_Background_Zen | Jardin zen | Soin des plantes
@@ -122,7 +122,7 @@ state:WorldMap Current World=egypt | Sur la carte | Égypte antique
 state:WorldMap Current World=pirate | Sur la carte | Mers pirates
 state:WorldMap Current World=cowboy | Sur la carte | Far West
 state:WorldMap Current World=future | Sur la carte | Futur éloigné
-state:WorldMap Current World=dark | Sur la carte | L'âge des ténèbres
+state:WorldMap Current World=dark | Sur la carte | L'Âge des ténèbres
 state:WorldMap Current World=beach | Sur la carte | Plage des déferlantes
 state:WorldMap Current World=iceage | Sur la carte | Grottes glaciaires
 state:WorldMap Current World=lostcity | Sur la carte | Cité perdue
@@ -134,7 +134,7 @@ rsb:WorldMap_Egypt_ | Sur la carte | Égypte antique
 rsb:WorldMap_Pirate_ | Sur la carte | Mers pirates
 rsb:WorldMap_Cowboy_ | Sur la carte | Far West
 rsb:WorldMap_Future_ | Sur la carte | Futur éloigné
-rsb:WorldMap_Dark_ | Sur la carte | L'âge des ténèbres
+rsb:WorldMap_Dark_ | Sur la carte | L'Âge des ténèbres
 rsb:WorldMap_Beach_ | Sur la carte | Plage des déferlantes
 rsb:WorldMap_Iceage_ | Sur la carte | Grottes glaciaires
 rsb:WorldMap_Lostcity_ | Sur la carte | Cité perdue

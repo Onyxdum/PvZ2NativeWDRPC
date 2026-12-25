@@ -954,21 +954,21 @@ bool add_to_save(long long coins, long long gems) {
 /* =========================================================================
  * Text
  * ========================================================================= */
-/* "beach3" -> "Gran Ola Playa 3" */
+/* "beach3" -> "Playa de la gran ola 3"; the names are the game's own (LAWNSTRINGS.TXT) */
 std::string level_label(const std::string &level) {
     static const struct { const char *key, *n[6]; } kWorlds[] = {
         {"tutorial", {"Tutorial", "Tutorial", "Didacticiel", "Tutorial", "Tutorial", "Tutorial"}},
-        {"modern", {"Modern Day", "Día moderno", "Temps modernes", "Neuzeit", "Tempos Modernos", "Tempi moderni"}},
+        {"modern", {"Modern Day", "Tiempos modernos", "Temps modernes", "Moderne", "Vida Moderna", "Tempi moderni"}},
         {"egypt", {"Ancient Egypt", "Antiguo Egipto", "Égypte antique", "Altes Ägypten", "Egito Antigo", "Antico Egitto"}},
-        {"pirate", {"Pirate Seas", "Mares piratas", "Mers pirates", "Piratenseen", "Mares Piratas", "Mari dei pirati"}},
-        {"cowboy", {"Wild West", "Salvaje Oeste", "Far West", "Wilder Westen", "Velho Oeste", "Selvaggio West"}},
-        {"future", {"Far Future", "Futuro lejano", "Futur lointain", "Ferne Zukunft", "Futuro Distante", "Futuro lontano"}},
-        {"dark", {"Dark Ages", "Edad Oscura", "Âge des ténèbres", "Finsteres Mittelalter", "Idade das Trevas", "Medioevo"}},
-        {"beach", {"Big Wave Beach", "Gran Ola Playa", "Plage des déferlantes", "Strand der großen Welle", "Praia da Boa Onda", "Spiaggia delle grandi onde"}},
-        {"iceage", {"Frostbite Caves", "Cuevas congeladas", "Grottes glaciaires", "Frostbeulenhöhlen", "Cavernas Congeladas", "Grotte congelate"}},
-        {"lostcity", {"Lost City", "Ciudad perdida", "Cité perdue", "Verlorene Stadt", "Cidade Perdida", "Città perduta"}},
-        {"eighties", {"Neon Mixtape Tour", "Neon Mixtape Tour", "Tournée Fluo Mixtape", "Neon-Mixtape-Tour", "Turnê Neon Mixtape", "Tour Neon Mixtape"}},
-        {"dino", {"Jurassic Marsh", "Jurásico pantanoso", "Marais jurassique", "Juramoor", "Pântano Jurássico", "Palude giurassica"}},
+        {"pirate", {"Pirate Seas", "Mares piratas", "Mers pirates", "Piratensee", "Mar dos Piratas", "Mari dei pirati"}},
+        {"cowboy", {"Wild West", "Salvaje Oeste", "Far West", "Wilder Westen", "Velho Oeste", "Selvaggio west"}},
+        {"future", {"Far Future", "Futuro lejano", "Futur éloigné", "Ferne Zukunft", "Futuro Distante", "Futuro lontano"}},
+        {"dark", {"Dark Ages", "Edad Oscura", "L'Âge des ténèbres", "Mittelalter", "Idade das Trevas", "Secoli bui"}},
+        {"beach", {"Big Wave Beach", "Playa de la gran ola", "Plage des déferlantes", "Riesenwellen-Strand", "Praia da Boa Onda", "Grande orda sulla spiaggia"}},
+        {"iceage", {"Frostbite Caves", "Cuevas congeladas", "Grottes glaciaires", "Frostbeulen-Höhlen", "Cavernas da Geladura", "Grotte congelate"}},
+        {"lostcity", {"Lost City", "Ciudad Perdida", "Cité perdue", "Verlorene Stadt", "Cidade Perdida", "Città perduta"}},
+        {"eighties", {"Neon Mixtape Tour", "Vueltacasete de neón", "Tournée Fluotonik", "Neon-Mixtape-Tour", "Turnê Idade da Juba", "Neon Discomix Tour"}},
+        {"dino", {"Jurassic Marsh", "Pantano del jurásico", "Jurassic Mare", "Jurassisches Moor", "Pântano Jurássico", "Pantano giurassico"}},
     };
     std::string lv = level;
     for (char &ch : lv) ch = (char)std::tolower((unsigned char)ch);

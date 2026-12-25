@@ -19,23 +19,23 @@ regex:state:Board Level=pirate_dangerroom:(\d+)$ | Endless Zone | Dead Man's Boo
 regex:state:Board Level=cowboy_dangerroom:(\d+)$ | Endless Zone | Big Bad Butte - Level $1
 regex:state:Board Level=future_dangerroom:(\d+)$ | Endless Zone | Terror from Tomorrow - Level $1
 regex:state:Board Level=dark_dangerroom:(\d+)$ | Endless Zone | Arthur's Challenge - Level $1
-regex:state:Board Level=beach_dangerroom:(\d+)$ | Endless Zone | Tiki Torcher - Level $1
+regex:state:Board Level=beach_dangerroom:(\d+)$ | Endless Zone | Tiki Torch-er - Level $1
 regex:state:Board Level=iceage_dangerroom:(\d+)$ | Endless Zone | Icebound Battleground - Level $1
 regex:state:Board Level=lostcity_dangerroom:(\d+)$ | Endless Zone | Temple of Bloom - Level $1
 regex:state:Board Level=eighties_dangerroom:(\d+)$ | Endless Zone | Greatest Hits - Level $1
-regex:state:Board Level=dino_dangerroom:(\d+)$ | Endless Zone | La Brea Carapace - Level $1
+regex:state:Board Level=dino_dangerroom:(\d+)$ | Endless Zone | La Brainsa Tarpits - Level $1
 regex:state:Board Level=modern_dangerroom:(\d+)$ | Endless Zone | Highway to the Danger Room - Level $1
 
-state:Board Level=egypt_dangerroom | Endless Zone | Pyramid of Doom (Egypt)
+state:Board Level=egypt_dangerroom | Endless Zone | Pyramid of Doom (Ancient Egypt)
 state:Board Level=pirate_dangerroom | Endless Zone | Dead Man's Booty (Pirate Seas)
 state:Board Level=cowboy_dangerroom | Endless Zone | Big Bad Butte (Wild West)
 state:Board Level=future_dangerroom | Endless Zone | Terror from Tomorrow (Far Future)
 state:Board Level=dark_dangerroom | Endless Zone | Arthur's Challenge (Dark Ages)
-state:Board Level=beach_dangerroom | Endless Zone | Tiki Torcher (Big Wave Beach)
+state:Board Level=beach_dangerroom | Endless Zone | Tiki Torch-er (Big Wave Beach)
 state:Board Level=iceage_dangerroom | Endless Zone | Icebound Battleground (Frostbite Caves)
 state:Board Level=lostcity_dangerroom | Endless Zone | Temple of Bloom (Lost City)
 state:Board Level=eighties_dangerroom | Endless Zone | Greatest Hits (Neon Mixtape Tour)
-state:Board Level=dino_dangerroom | Endless Zone | La Brea Carapace (Jurassic Marsh)
+state:Board Level=dino_dangerroom | Endless Zone | La Brainsa Tarpits (Jurassic Marsh)
 state:Board Level=modern_dangerroom | Endless Zone | Highway to the Danger Room (Modern Day)
 
 ; === 1.1 BOSS LEVELS (Dr. Zomboss / Zombots) ===
@@ -49,7 +49,7 @@ regex:state:Board Level=iceage30(?::\d+)?$ | Frostbite Caves | Zombot Tuskmaster
 regex:state:Board Level=iceage32(?::\d+)?$ | Frostbite Caves | Zombot Tuskmaster 10,000 BC
 regex:state:Board Level=lostcity32(?::\d+)?$ | Lost City | Zombot Aerostatic Gondola
 regex:state:Board Level=eighties32(?::\d+)?$ | Neon Mixtape Tour | Zombot Multi-stage Masher
-regex:state:Board Level=dino32(?::\d+)?$ | Jurassic Marsh | Zombot Mechasaur
+regex:state:Board Level=dino32(?::\d+)?$ | Jurassic Marsh | Zombot Dinotronic Mechasaur
 
 ; Modern Day (Dr. Zomboss Boss Battles)
 regex:state:Board Level=modern_zomboss_01_egypt(?::\d+)?$ | Modern Day | Zombot Sphinx-inator
@@ -61,7 +61,7 @@ regex:state:Board Level=modern_zomboss_06_beach(?::\d+)?$ | Modern Day | Zombot 
 regex:state:Board Level=modern_zomboss_07_iceage(?::\d+)?$ | Modern Day | Zombot Tuskmaster 10,000 BC
 regex:state:Board Level=modern_zomboss_08_lostcity(?::\d+)?$ | Modern Day | Zombot Aerostatic Gondola
 regex:state:Board Level=modern_zomboss_09_eighties(?::\d+)?$ | Modern Day | Zombot Multi-stage Masher
-regex:state:Board Level=modern_zomboss_10_dino(?::\d+)?$ | Modern Day | Zombot Mechasaur
+regex:state:Board Level=modern_zomboss_10_dino(?::\d+)?$ | Modern Day | Zombot Dinotronic Mechasaur
 regex:state:Board Level=modern32(?::\d+)?$ | Modern Day | Dr. Zomboss (Part 1)
 regex:state:Board Level=modern33(?::\d+)?$ | Modern Day | Dr. Zomboss (Part 2)
 regex:state:Board Level=modern34(?::\d+)?$ | Modern Day | Dr. Zomboss (Final Battle)

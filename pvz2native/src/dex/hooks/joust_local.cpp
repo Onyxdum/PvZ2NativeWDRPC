@@ -643,7 +643,7 @@ void joust_live_begin(const std::string &match_id, const std::string &rival_name
         char tbuf[192];
         std::snprintf(tbuf, sizeof(tbuf),
                       L6("Live Battlez match vs %s!", "¡Partida en vivo contra %s!",
-                         "Match Battlez en direct contre %s !", "Live-Battlez gegen %s!",
+                         "Match Baztons en direct contre %s !", "Live-Battlez gegen %s!",
                          "Partida ao vivo contra %s!", "Partita Battlez dal vivo contro %s!"),
                       who.c_str());
         g_live.pending_toast = tbuf;

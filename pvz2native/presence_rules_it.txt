@@ -1,7 +1,7 @@
 ; === 1. LIVELLI (Nuovi e salvataggi via Board Level) ===
 regex:state:Board Level=vasebreaker_egypt(?::\d+)?$ | Spaccavasi | Antico Egitto
 regex:state:Board Level=vasebreaker_pirate(?::\d+)?$ | Spaccavasi | Mari dei pirati
-regex:state:Board Level=vasebreaker_cowboy(?::\d+)?$ | Spaccavasi | Selvaggio West
+regex:state:Board Level=vasebreaker_cowboy(?::\d+)?$ | Spaccavasi | Selvaggio west
 regex:state:Board Level=vasebreaker_future(?::\d+)?$ | Spaccavasi | Futuro lontano
 regex:state:Board Level=vasebreaker_dark(?::\d+)?$ | Spaccavasi | Secoli bui
 regex:state:Board Level=vasebreaker_egypt(\d+)(?::\d+)?$ | Spaccavasi | Antico Egitto - Livello $1
@@ -14,29 +14,29 @@ regex:state:Board Level=vasebreaker_endless$ | Spaccavasi | Modalità Infinita
 regex:state:Board Level=vasebreaker_tutorial(\d*)(?::\d+)?$ | Spaccavasi | Tutorial $1
 regex:state:Board Level=vasebreaker_([^/\\]+)$ | Spaccavasi | Livello $1
 
-regex:state:Board Level=egypt_dangerroom:(\d+)$ | Zona dell'infinito | Piramide della sventura - Livello $1
-regex:state:Board Level=pirate_dangerroom:(\d+)$ | Zona dell'infinito | Spoglie del defunto - Livello $1
-regex:state:Board Level=cowboy_dangerroom:(\d+)$ | Zona dell'infinito | Collina Malvagia - Livello $1
-regex:state:Board Level=future_dangerroom:(\d+)$ | Zona dell'infinito | Terrore dal Domani - Livello $1
-regex:state:Board Level=dark_dangerroom:(\d+)$ | Zona dell'infinito | Sfida di Artù - Livello $1
-regex:state:Board Level=beach_dangerroom:(\d+)$ | Zona dell'infinito | Torciaiolo Tiki - Livello $1
-regex:state:Board Level=iceage_dangerroom:(\d+)$ | Zona dell'infinito | Campo di battaglia ghiacciato - Livello $1
-regex:state:Board Level=lostcity_dangerroom:(\d+)$ | Zona dell'infinito | Tempio cervelletto - Livello $1
-regex:state:Board Level=eighties_dangerroom:(\d+)$ | Zona dell'infinito | Greatest Hits - Livello $1
-regex:state:Board Level=dino_dangerroom:(\d+)$ | Zona dell'infinito | Pozzi catramosi - Livello $1
-regex:state:Board Level=modern_dangerroom:(\d+)$ | Zona dell'infinito | Autostrada per la Stanza del pericolo - Livello $1
+regex:state:Board Level=egypt_dangerroom:(\d+)$ | Zona infinita | Piramide della sventura - Livello $1
+regex:state:Board Level=pirate_dangerroom:(\d+)$ | Zona infinita | Spoglie del defunto - Livello $1
+regex:state:Board Level=cowboy_dangerroom:(\d+)$ | Zona infinita | Collina Malvagia - Livello $1
+regex:state:Board Level=future_dangerroom:(\d+)$ | Zona infinita | Terrore dal Domani - Livello $1
+regex:state:Board Level=dark_dangerroom:(\d+)$ | Zona infinita | Sfida di Artù - Livello $1
+regex:state:Board Level=beach_dangerroom:(\d+)$ | Zona infinita | Torciaiolo Tiki - Livello $1
+regex:state:Board Level=iceage_dangerroom:(\d+)$ | Zona infinita | Campo di battaglia ghiacciato - Livello $1
+regex:state:Board Level=lostcity_dangerroom:(\d+)$ | Zona infinita | Tempio cervelletto - Livello $1
+regex:state:Board Level=eighties_dangerroom:(\d+)$ | Zona infinita | Greatest Hits - Livello $1
+regex:state:Board Level=dino_dangerroom:(\d+)$ | Zona infinita | I Pozzi catramosi - Livello $1
+regex:state:Board Level=modern_dangerroom:(\d+)$ | Zona infinita | Autostrada per la Stanza del pericolo - Livello $1
 
-state:Board Level=egypt_dangerroom | Zona dell'infinito | Piramide della sventura (Antico Egitto)
-state:Board Level=pirate_dangerroom | Zona dell'infinito | Spoglie del defunto (Mari dei pirati)
-state:Board Level=cowboy_dangerroom | Zona dell'infinito | Collina Malvagia (Selvaggio west)
-state:Board Level=future_dangerroom | Zona dell'infinito | Terrore dal Domani (Futuro lontano)
-state:Board Level=dark_dangerroom | Zona dell'infinito | Sfida di Artù (Secoli bui)
-state:Board Level=beach_dangerroom | Zona dell'infinito | Torciaiolo Tiki (Grande orda sulla spiaggia)
-state:Board Level=iceage_dangerroom | Zona dell'infinito | Campo di battaglia ghiacciato (Grotte congelate)
-state:Board Level=lostcity_dangerroom | Zona dell'infinito | Tempio cervelletto (Città perduta)
-state:Board Level=eighties_dangerroom | Zona dell'infinito | Greatest Hits (Neon Discomix Tour)
-state:Board Level=dino_dangerroom | Zona dell'infinito | Pozzi catramosi (Pantano giurassico)
-state:Board Level=modern_dangerroom | Zona dell'infinito | Autostrada per la Stanza del pericolo (Tempi moderni)
+state:Board Level=egypt_dangerroom | Zona infinita | Piramide della sventura (Antico Egitto)
+state:Board Level=pirate_dangerroom | Zona infinita | Spoglie del defunto (Mari dei pirati)
+state:Board Level=cowboy_dangerroom | Zona infinita | Collina Malvagia (Selvaggio west)
+state:Board Level=future_dangerroom | Zona infinita | Terrore dal Domani (Futuro lontano)
+state:Board Level=dark_dangerroom | Zona infinita | Sfida di Artù (Secoli bui)
+state:Board Level=beach_dangerroom | Zona infinita | Torciaiolo Tiki (Grande orda sulla spiaggia)
+state:Board Level=iceage_dangerroom | Zona infinita | Campo di battaglia ghiacciato (Grotte congelate)
+state:Board Level=lostcity_dangerroom | Zona infinita | Tempio cervelletto (Città perduta)
+state:Board Level=eighties_dangerroom | Zona infinita | Greatest Hits (Neon Discomix Tour)
+state:Board Level=dino_dangerroom | Zona infinita | I Pozzi catramosi (Pantano giurassico)
+state:Board Level=modern_dangerroom | Zona infinita | Autostrada per la Stanza del pericolo (Tempi moderni)
 
 ; === 1.1 LIVELLI BOSS (Dr. Zomboss / Zombot) ===
 regex:state:Board Level=egypt25(?::\d+)?$ | Antico Egitto | Sfingificatore Zombot
@@ -62,9 +62,9 @@ regex:state:Board Level=modern_zomboss_07_iceage(?::\d+)?$ | Tempi moderni | Zan
 regex:state:Board Level=modern_zomboss_08_lostcity(?::\d+)?$ | Tempi moderni | Gondola aerostatica Zombot
 regex:state:Board Level=modern_zomboss_09_eighties(?::\d+)?$ | Tempi moderni | Schiacciaverdure Multifasico Zombot
 regex:state:Board Level=modern_zomboss_10_dino(?::\d+)?$ | Tempi moderni | Mechasauro giurassico Zombot
-regex:state:Board Level=modern32(?::\d+)?$ | Tempi moderni | Dr. Zomboss (Parte 1)
-regex:state:Board Level=modern33(?::\d+)?$ | Tempi moderni | Dr. Zomboss (Parte 2)
-regex:state:Board Level=modern34(?::\d+)?$ | Tempi moderni | Dr. Zomboss (Battaglia finale)
+regex:state:Board Level=modern32(?::\d+)?$ | Tempi moderni | Prof. Zombotron (Parte 1)
+regex:state:Board Level=modern33(?::\d+)?$ | Tempi moderni | Prof. Zombotron (Parte 2)
+regex:state:Board Level=modern34(?::\d+)?$ | Tempi moderni | Prof. Zombotron (Battaglia finale)
 
 regex:state:Board Level=egypt(\d+)(?::\d+)?$ | Antico Egitto | Giorno $1
 regex:state:Board Level=pirate(\d+)(?::\d+)?$ | Mari dei pirati | Giorno $1
@@ -77,13 +77,13 @@ regex:state:Board Level=lostcity(\d+)(?::\d+)?$ | Città perduta | Giorno $1
 regex:state:Board Level=eighties(\d+)(?::\d+)?$ | Neon Discomix Tour | Giorno $1
 regex:state:Board Level=dino(\d+)(?::\d+)?$ | Pantano giurassico | Giorno $1
 regex:state:Board Level=modern(\d+)(?::\d+)?$ | Tempi moderni | Giorno $1
-regex:state:Board Level=modern_zomboss_(\d+)(?::\d+)?$ | Tempi moderni | Contro il Dr. Zomboss ($1)
+regex:state:Board Level=modern_zomboss_(\d+)(?::\d+)?$ | Tempi moderni | Contro il Prof. Zombotron ($1)
 
 regex:state:Board Level=tutorial(\d+)(?::\d+)?$ | Casa del giocatore | Tutorial - Giorno $1
 regex:state:Board Level=intro(\d+)(?::\d+)?$ | Casa del giocatore | Introduzione $1
-regex:state:Board Level=goldbloom(\d+)$ | Missione epica | Fiore d'oro - Passo $1
+regex:state:Board Level=goldbloom(\d+)$ | Missione epica | Fiore d'oro - Fase $1
 regex:state:Board Level=challenge_levels[/\\]egypt[/\\]cl_egypt(\d+)$ | Diario di viaggio | Antico Egitto - Livello $1
-regex:state:Board Level=challenge_levels[/\\]premiumquest_[^/\\]+_(\d+)$ | Missione epica | Pianta premium - Passo $1
+regex:state:Board Level=challenge_levels[/\\]premiumquest_[^/\\]+_(\d+)$ | Missione epica | Pianta premium - Fase $1
 regex:state:Board Level=challenge_levels[/\\].*$ | Diario di viaggio | Giocando una missione
 regex:state:Board Level=lod_.*$ | Party della Piñata | In partita
 
@@ -96,11 +96,11 @@ regex:state:Board Level=lod_.*$ | Party della Piñata | In partita
 Play_WinMusic | Livello completato | Riscossione ricompensa
 
 ; === 4. SCHERMATE E MENU ===
-state:GameStateMgr State=GAME_Almanac | Nell'Almanacco | Consultando piante e zombi
+state:GameStateMgr State=GAME_Almanac | Nell'Enciclopedia | Consultando piante e zombi
 state:GameStateMgr State=GAME_Store | Nel Negozio | Potenziamenti e piante
 state:GameStateMgr State=GAME_ZenGarden | Giardino zen | Curando le piante
 state:GameStateMgr State=GAME_ArcadeMenu | Spaccavasi | Scelta del livello
-state:ArcadeMenu Shown=true | Spaccavasi | Scelta livello
+state:ArcadeMenu Shown=true | Spaccavasi | Scelta del livello
 state:GameStateMgr State=GAME_MainMenu | Plants vs. Zombies 2 | Nel menu principale
 state:GameStateMgr State=GAME_JoustOrAdventureSelector | Menu Principale | Scelta modalità di gioco
 state:GameStateMgr State=GAME_JoustLoadDashboard | Battlez | Nell'arena
@@ -108,12 +108,12 @@ state:GameStateMgr State=GAME_JoustLoadDashboard | Battlez | Nell'arena
 rsb:ZenGardenGroup_ | Giardino zen | Curando le piante
 rsb:DelayLoad_Background_Zen | Giardino zen | Curando le piante
 rsb:UI_Quests_ | Diario di viaggio | Controllando le missioni
-temp:rsb:UI_Almanac_Almanac_ | Nell'Almanacco | Consultando piante e zombi
-temp:state:Dialog=PinataReward | Ricompense | Apertura pignatta
-temp:state:Dialog=PVZ2UIPinataRewardDialog | Ricompense | Apertura pignatta
-temp:rsb:SpinePinatas_ | Ricompense | Apertura pignatta
-temp:rsb:PinataRewards_ | Ricompense | Apertura pignatta
-temp:rsb:PrizePinata_ | Ricompense | Apertura pignatta
+temp:rsb:UI_Almanac_Almanac_ | Nell'Enciclopedia | Consultando piante e zombi
+temp:state:Dialog=PinataReward | Ricompense | Apertura piñata
+temp:state:Dialog=PVZ2UIPinataRewardDialog | Ricompense | Apertura piñata
+temp:rsb:SpinePinatas_ | Ricompense | Apertura piñata
+temp:rsb:PinataRewards_ | Ricompense | Apertura piñata
+temp:rsb:PrizePinata_ | Ricompense | Apertura piñata
 rsb:UI_VaseBreakerMenu_ | Spaccavasi | Scelta del livello
 
 ; === 5. MAPPE DEI MONDI ===

@@ -2349,9 +2349,9 @@ static std::vector<Item> build_items(Screen screen, const Strings *str) {
         const char *loc = pvz2_config() ? pvz2_config()->user_locale : "en";
         const char *bz_lbl = "Live Battlez (multiplayer)";
         if (strncmp(loc, "es", 2) == 0) bz_lbl = "Batallaz en vivo (multijugador)";
-        else if (strncmp(loc, "fr", 2) == 0) bz_lbl = "Battlez en direct (multijoueur)";
+        else if (strncmp(loc, "fr", 2) == 0) bz_lbl = "Baztons en direct (multijoueur)";
         else if (strncmp(loc, "de", 2) == 0) bz_lbl = "Battlez Live (Mehrspieler)";
-        else if (strncmp(loc, "pt", 2) == 0) bz_lbl = "Battlez ao vivo (multijogador)";
+        else if (strncmp(loc, "pt", 2) == 0) bz_lbl = "Batalhaz ao vivo (multijogador)";
         else if (strncmp(loc, "it", 2) == 0) bz_lbl = "Battlez dal vivo (multigiocatore)";
         items.push_back({bz_lbl, false, false, g_edit.battlez_live != 0, ""});
     } else if (screen == Screen::DisplayPick) {
@@ -3057,7 +3057,7 @@ static void draw_replay_prompt(float win_w, float win_h) {
 		yes_lbl = "Jugar Replay";
 		no_lbl = "Cancelar";
 	} else if (strncmp(loc, "fr", 2) == 0) {
-		title = "Battlez en direct";
+		title = "Baztons en direct";
 		msg1 = "Aucun adversaire en ligne trouvé.";
 		msg2 = "Que veux-tu faire ?";
 		search_lbl = "Chercher";
@@ -3071,7 +3071,7 @@ static void draw_replay_prompt(float win_w, float win_h) {
 		yes_lbl = "Replay";
 		no_lbl = "Abbrechen";
 	} else if (strncmp(loc, "pt", 2) == 0) {
-		title = "Battlez ao vivo";
+		title = "Batalhaz ao vivo";
 		msg1 = "Nenhum oponente online encontrado.";
 		msg2 = "O que você deseja fazer?";
 		search_lbl = "Continuar";

@@ -14,29 +14,29 @@ regex:state:Board Level=vasebreaker_endless$ | Quebravaso | Modo Infinito
 regex:state:Board Level=vasebreaker_tutorial(\d*)(?::\d+)?$ | Quebravaso | Tutorial $1
 regex:state:Board Level=vasebreaker_([^/\\]+)$ | Quebravaso | Nível $1
 
-regex:state:Board Level=egypt_dangerroom:(\d+)$ | Zona do Infinito | Pirâmide da Perdição - Nível $1
-regex:state:Board Level=pirate_dangerroom:(\d+)$ | Zona do Infinito | Butim do Homem Morto - Nível $1
-regex:state:Board Level=cowboy_dangerroom:(\d+)$ | Zona do Infinito | Monte Malvadão - Nível $1
-regex:state:Board Level=future_dangerroom:(\d+)$ | Zona do Infinito | Terror do Amanhã - Nível $1
-regex:state:Board Level=dark_dangerroom:(\d+)$ | Zona do Infinito | Desafio do Artur - Nível $1
-regex:state:Board Level=beach_dangerroom:(\d+)$ | Zona do Infinito | Tocha Tiki - Nível $1
-regex:state:Board Level=iceage_dangerroom:(\d+)$ | Zona do Infinito | Campo de Batalha Congelado - Nível $1
-regex:state:Board Level=lostcity_dangerroom:(\d+)$ | Zona do Infinito | Templo da Podridão - Nível $1
-regex:state:Board Level=eighties_dangerroom:(\d+)$ | Zona do Infinito | Maiores Sucessos - Nível $1
-regex:state:Board Level=dino_dangerroom:(\d+)$ | Zona do Infinito | Poços de Piche Cerébrasa - Nível $1
-regex:state:Board Level=modern_dangerroom:(\d+)$ | Zona do Infinito | Rodovia da Sala de Pânico - Nível $1
+regex:state:Board Level=egypt_dangerroom:(\d+)$ | Área Infinita | Pirâmide da Perdição - Fase $1
+regex:state:Board Level=pirate_dangerroom:(\d+)$ | Área Infinita | Butim do Homem Morto - Fase $1
+regex:state:Board Level=cowboy_dangerroom:(\d+)$ | Área Infinita | Monte Malvadão - Fase $1
+regex:state:Board Level=future_dangerroom:(\d+)$ | Área Infinita | Terror do Amanhã - Fase $1
+regex:state:Board Level=dark_dangerroom:(\d+)$ | Área Infinita | Desafio do Artur - Fase $1
+regex:state:Board Level=beach_dangerroom:(\d+)$ | Área Infinita | Tocha Tiki - Fase $1
+regex:state:Board Level=iceage_dangerroom:(\d+)$ | Área Infinita | Campo de Batalha Congelado - Nível $1
+regex:state:Board Level=lostcity_dangerroom:(\d+)$ | Área Infinita | Templo da Podridão - Fase $1
+regex:state:Board Level=eighties_dangerroom:(\d+)$ | Área Infinita | Maiores Sucessos - Fase $1
+regex:state:Board Level=dino_dangerroom:(\d+)$ | Área Infinita | Poços de Piche Cérebrasa - Fase $1
+regex:state:Board Level=modern_dangerroom:(\d+)$ | Área Infinita | Rodovia da Sala de Pânico - Fase $1
 
-state:Board Level=egypt_dangerroom | Zona do Infinito | Pirâmide da Perdição (Egito Antigo)
-state:Board Level=pirate_dangerroom | Zona do Infinito | Butim do Homem Morto (Mar dos Piratas)
-state:Board Level=cowboy_dangerroom | Zona do Infinito | Monte Malvadão (Velho Oeste)
-state:Board Level=future_dangerroom | Zona do Infinito | Terror do Amanhã (Futuro Distante)
-state:Board Level=dark_dangerroom | Zona do Infinito | Desafio do Artur (Idade das Trevas)
-state:Board Level=beach_dangerroom | Zona do Infinito | Tocha Tiki (Praia da Boa Onda)
-state:Board Level=iceage_dangerroom | Zona do Infinito | Campo de Batalha Congelado (Cavernas da Geladura)
-state:Board Level=lostcity_dangerroom | Zona do Infinito | Templo da Podridão (Cidade Perdida)
-state:Board Level=eighties_dangerroom | Zona do Infinito | Maiores Sucessos (Turnê Idade da Juba)
-state:Board Level=dino_dangerroom | Zona do Infinito | Poços de Piche Cerébrasa (Pântano Jurássico)
-state:Board Level=modern_dangerroom | Zona do Infinito | Rodovia da Sala de Pânico (Vida Moderna)
+state:Board Level=egypt_dangerroom | Área Infinita | Pirâmide da Perdição (Egito Antigo)
+state:Board Level=pirate_dangerroom | Área Infinita | Butim do Homem Morto (Mar dos Piratas)
+state:Board Level=cowboy_dangerroom | Área Infinita | Monte Malvadão (Velho Oeste)
+state:Board Level=future_dangerroom | Área Infinita | Terror do Amanhã (Futuro Distante)
+state:Board Level=dark_dangerroom | Área Infinita | Desafio do Artur (Idade das Trevas)
+state:Board Level=beach_dangerroom | Área Infinita | Tocha Tiki (Praia da Boa Onda)
+state:Board Level=iceage_dangerroom | Área Infinita | Campo de Batalha Congelado (Cavernas da Geladura)
+state:Board Level=lostcity_dangerroom | Área Infinita | Templo da Podridão (Cidade Perdida)
+state:Board Level=eighties_dangerroom | Área Infinita | Maiores Sucessos (Turnê Idade da Juba)
+state:Board Level=dino_dangerroom | Área Infinita | Poços de Piche Cérebrasa (Pântano Jurássico)
+state:Board Level=modern_dangerroom | Área Infinita | Rodovia da Sala de Pânico (Vida Moderna)
 
 ; === 1.1 NÍVEIS DE CHEFE (Dr. Zumbão / Zumbôs) ===
 regex:state:Board Level=egypt25(?::\d+)?$ | Egito Antigo | Esfingenadora Zumbô
@@ -81,9 +81,9 @@ regex:state:Board Level=modern_zomboss_(\d+)(?::\d+)?$ | Vida Moderna | Contra o
 
 regex:state:Board Level=tutorial(\d+)(?::\d+)?$ | Casa do Jogador | Tutorial - Dia $1
 regex:state:Board Level=intro(\d+)(?::\d+)?$ | Casa do Jogador | Introdução $1
-regex:state:Board Level=goldbloom(\d+)$ | Missão Épica | Broto Dourado - Passo $1
+regex:state:Board Level=goldbloom(\d+)$ | Missão épica | Broto Dourado - Passo $1
 regex:state:Board Level=challenge_levels[/\\]egypt[/\\]cl_egypt(\d+)$ | Diário de Viagem | Egito Antigo - Nível $1
-regex:state:Board Level=challenge_levels[/\\]premiumquest_[^/\\]+_(\d+)$ | Missão Épica | Planta Premium - Passo $1
+regex:state:Board Level=challenge_levels[/\\]premiumquest_[^/\\]+_(\d+)$ | Missão épica | Planta Premium - Passo $1
 regex:state:Board Level=challenge_levels[/\\].*$ | Diário de Viagem | Jogando uma missão
 regex:state:Board Level=lod_.*$ | Festa Piñata | Em partida
 
@@ -93,7 +93,7 @@ regex:state:Board Level=lod_.*$ | Festa Piñata | Em partida
 
 
 ; === 3. FIM DE NÍVEL ===
-Play_WinMusic | Nível concluído | Coletando recompensa
+Play_WinMusic | Fase concluída | Coletando recompensa
 
 ; === 4. TELAS E MENUS ===
 state:GameStateMgr State=GAME_Almanac | No Almanaque | Consultando plantas e zumbis
@@ -109,11 +109,11 @@ rsb:ZenGardenGroup_ | Jardim Zen | Cuidando das plantas
 rsb:DelayLoad_Background_Zen | Jardim Zen | Cuidando das plantas
 rsb:UI_Quests_ | Diário de Viagem | Vendo missões
 temp:rsb:UI_Almanac_Almanac_ | No Almanaque | Consultando plantas e zumbis
-temp:state:Dialog=PinataReward | Recompensas | Abrindo pinhata
-temp:state:Dialog=PVZ2UIPinataRewardDialog | Recompensas | Abrindo pinhata
-temp:rsb:SpinePinatas_ | Recompensas | Abrindo pinhata
-temp:rsb:PinataRewards_ | Recompensas | Abrindo pinhata
-temp:rsb:PrizePinata_ | Recompensas | Abrindo pinhata
+temp:state:Dialog=PinataReward | Recompensas | Abrindo piñata
+temp:state:Dialog=PVZ2UIPinataRewardDialog | Recompensas | Abrindo piñata
+temp:rsb:SpinePinatas_ | Recompensas | Abrindo piñata
+temp:rsb:PinataRewards_ | Recompensas | Abrindo piñata
+temp:rsb:PrizePinata_ | Recompensas | Abrindo piñata
 rsb:UI_VaseBreakerMenu_ | Quebravaso | Escolhendo nível
 
 ; === 5. MAPAS DOS MUNDOS ===

@@ -10,6 +10,7 @@
 #include <pvz2native/host_assets.h>
 #include <pvz2native/input/gamepad.h>
 #include <pvz2native/log.h>
+#include <pvz2native/presence.h>
 
 #include "input/gamepad_icons.h"
 #include "stb_truetype.h"
@@ -263,19 +264,33 @@ void draw_button_tex(const FTex &t, float x, float y, float w, float h, float sr
 
 void fill_round_rect(float x, float y, float w, float h, float r, float cr, float cg, float cb, float ca) {
     r = std::min(r, std::min(w, h) * 0.5f);
-    glDisable(GL_TEXTURE_2D);
-    glColor4f(cr, cg, cb, ca);
-    glBegin(GL_TRIANGLE_FAN);
-    glVertex2f(x + w * 0.5f, y + h * 0.5f);
+    constexpr int kArc = 12, kPts = 4 * (kArc + 1);
+    float dir[kPts][2], mid[kPts][2];
     const float cx[4] = {x + w - r, x + w - r, x + r, x + r};
     const float cy[4] = {y + r, y + h - r, y + h - r, y + r};
-    const float a0[4] = {-0.5f, 0.0f, 0.5f, 1.0f};
-    for (int c = 0; c < 4; ++c)
-        for (int i = 0; i <= 8; ++i) {
-            const float a = (a0[c] + 0.5f * (float)i / 8) * 3.14159265f;
-            glVertex2f(cx[c] + r * std::cos(a), cy[c] + r * std::sin(a));
+    for (int c = 0, n = 0; c < 4; ++c)
+        for (int i = 0; i <= kArc; ++i, ++n) {
+            const float a = (-0.5f + 0.5f * (float)c + 0.5f * (float)i / kArc) * 3.14159265f;
+            dir[n][0] = std::cos(a), dir[n][1] = std::sin(a);
+            mid[n][0] = cx[c] + r * dir[n][0], mid[n][1] = cy[c] + r * dir[n][1];
         }
-    glVertex2f(cx[0], y);
+    /* The edge fades out over one pixel, so curves are smooth. */
+    auto vertex = [&](int n, float out, float alpha) {
+        n %= kPts;
+        glColor4f(cr, cg, cb, alpha);
+        glVertex2f(mid[n][0] + out * dir[n][0], mid[n][1] + out * dir[n][1]);
+    };
+    glDisable(GL_TEXTURE_2D);
+    glBegin(GL_TRIANGLE_FAN);
+    glColor4f(cr, cg, cb, ca);
+    glVertex2f(x + w * 0.5f, y + h * 0.5f);
+    for (int n = 0; n <= kPts; ++n) vertex(n, -0.5f, ca);
+    glEnd();
+    glBegin(GL_TRIANGLE_STRIP);
+    for (int n = 0; n <= kPts; ++n) {
+        vertex(n, -0.5f, ca);
+        vertex(n, 0.5f, 0);
+    }
     glEnd();
     glEnable(GL_TEXTURE_2D);
 }
@@ -448,77 +463,136 @@ void move_group(int by) {
 /* =========================================================================
  * Drawing
  * ========================================================================= */
-void tri(float x0, float y0, float x1, float y1, float x2, float y2) {
-    glVertex2f(x0, y0);
-    glVertex2f(x1, y1);
-    glVertex2f(x2, y2);
+enum Icon { kIconPlay, kIconPause, kIconPrev, kIconNext, kIconRepeat, kIconMute, kIconLow, kIconLoud, kIcons };
+GLuint g_icons[kIcons] = {};
+constexpr float kIconReach = 1.5f; /* the picture goes from -1.5 to 1.5; the symbol, from -1 to 1 */
+
+struct Pt {
+    float x, y;
+};
+
+float segment_distance(Pt p, Pt a, Pt b) {
+    const float dx = b.x - a.x, dy = b.y - a.y, len = dx * dx + dy * dy;
+    const float t = len > 0 ? std::max(0.0f, std::min(1.0f, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len)) : 0.0f;
+    return std::hypot(p.x - a.x - t * dx, p.y - a.y - t * dy);
 }
 
-void quad(float x, float y, float w, float h) {
-    tri(x, y, x + w, y, x + w, y + h);
-    tri(x, y, x + w, y + h, x, y + h);
+/* Distance to a line of that thickness with round ends. */
+float line_distance(Pt p, const std::vector<Pt> &line, float thick) {
+    float d = 1e9f;
+    for (std::size_t i = 1; i < line.size(); ++i) d = std::min(d, segment_distance(p, line[i - 1], line[i]));
+    return d - thick * 0.5f;
 }
 
-/* An arc of a ring, as triangles; angles in turns, clockwise from the right. */
-void arc(float cx, float cy, float r, float thick, float from, float to) {
-    constexpr int kSteps = 20;
-    for (int i = 0; i < kSteps; ++i) {
-        const float a = (from + (to - from) * (float)i / kSteps) * 6.2831853f;
-        const float b = (from + (to - from) * (float)(i + 1) / kSteps) * 6.2831853f;
-        const float in = r - thick * 0.5f, out = r + thick * 0.5f;
-        const float x0 = cx + in * std::cos(a), y0 = cy + in * std::sin(a), x1 = cx + out * std::cos(a), y1 = cy + out * std::sin(a);
-        const float x2 = cx + out * std::cos(b), y2 = cy + out * std::sin(b), x3 = cx + in * std::cos(b), y3 = cy + in * std::sin(b);
-        tri(x0, y0, x1, y1, x2, y2);
-        tri(x0, y0, x2, y2, x3, y3);
+/* Distance to a shape (negative inside) grown by `round`, which rounds its corners. */
+float shape_distance(Pt p, const std::vector<Pt> &v, float round) {
+    float d = 1e9f;
+    bool in = false;
+    for (std::size_t i = 0, j = v.size() - 1; i < v.size(); j = i++) {
+        d = std::min(d, segment_distance(p, v[j], v[i]));
+        if ((v[i].y > p.y) != (v[j].y > p.y) && p.x < (v[j].x - v[i].x) * (p.y - v[i].y) / (v[j].y - v[i].y) + v[i].x) in = !in;
     }
+    return (in ? -d : d) - round;
 }
 
-enum class Icon { Play, Pause, Prev, Next, Repeat, Speaker };
+std::vector<Pt> arc_line(float cx, float cy, float r, float from, float to) {
+    std::vector<Pt> v;
+    for (int i = 0; i <= 16; ++i) {
+        const float a = (from + (to - from) * (float)i / 16) * 6.2831853f; /* turns, clockwise from the right */
+        v.push_back({cx + r * std::cos(a), cy + r * std::sin(a)});
+    }
+    return v;
+}
 
-/* Picture of a button, `h` high around (cx, cy). */
-void draw_icon(Icon icon, float cx, float cy, float h, float shade = 1.0f, int waves = 0) {
-    for (int pass = 0; pass < 2; ++pass) {
-        const float o = pass == 0 ? h * 0.06f : 0.0f, u = h * 0.5f, x = cx + o, y = cy + o;
-        glDisable(GL_TEXTURE_2D);
-        if (pass == 0) glColor4f(0, 0, 0, 0.35f);
-        else glColor4f(shade, shade, shade, 1);
-        glBegin(GL_TRIANGLES);
-        switch (icon) {
-            case Icon::Play:
-                tri(x - u * 0.62f, y - u, x + u * 0.95f, y, x - u * 0.62f, y + u);
-                break;
-            case Icon::Pause:
-                quad(x - u * 0.72f, y - u, u * 0.52f, u * 2);
-                quad(x + u * 0.20f, y - u, u * 0.52f, u * 2);
-                break;
-            case Icon::Prev:
-                quad(x - u * 1.05f, y - u * 0.9f, u * 0.28f, u * 1.8f);
-                tri(x + u * 0.9f, y - u * 0.9f, x + u * 0.9f, y + u * 0.9f, x - u * 0.72f, y);
-                break;
-            case Icon::Next:
-                quad(x + u * 0.77f, y - u * 0.9f, u * 0.28f, u * 1.8f);
-                tri(x - u * 0.9f, y - u * 0.9f, x + u * 0.72f, y, x - u * 0.9f, y + u * 0.9f);
-                break;
-            case Icon::Repeat: {
-                /* Two half turns, each ending in an arrow head. */
-                const float r = u * 0.78f, t = u * 0.28f, a = u * 0.42f;
-                arc(x, y, r, t, 0.54f, 0.93f);
-                arc(x, y, r, t, 0.04f, 0.43f);
-                tri(x + r - a, y - u * 0.18f, x + r + a, y - u * 0.18f, x + r, y + a * 0.95f);
-                tri(x - r - a, y + u * 0.18f, x - r + a, y + u * 0.18f, x - r, y - a * 0.95f);
-                break;
-            }
-            case Icon::Speaker:
-                quad(x - u * 0.95f, y - u * 0.32f, u * 0.45f, u * 0.64f);
-                tri(x - u * 0.65f, y - u * 0.10f, x, y - u * 0.80f, x, y + u * 0.80f);
-                tri(x - u * 0.65f, y - u * 0.10f, x, y + u * 0.80f, x - u * 0.65f, y + u * 0.10f);
-                if (waves > 0) arc(x + u * 0.05f, y, u * 0.42f, u * 0.17f, -0.14f, 0.14f);
-                if (waves > 1) arc(x + u * 0.05f, y, u * 0.82f, u * 0.17f, -0.14f, 0.14f);
-                break;
+float icon_distance(int icon, Pt p) {
+    switch (icon) {
+        case kIconPlay: return shape_distance(p, {{-0.50f, -0.74f}, {0.80f, 0.0f}, {-0.50f, 0.74f}}, 0.18f);
+        case kIconPause:
+            p.x = std::fabs(p.x);
+            return shape_distance(p, {{0.30f, -0.76f}, {0.54f, -0.76f}, {0.54f, 0.76f}, {0.30f, 0.76f}}, 0.13f);
+        case kIconPrev:
+            p.x = -p.x;
+            [[fallthrough]];
+        case kIconNext:
+            return std::min(shape_distance(p, {{-0.72f, -0.62f}, {0.34f, 0.0f}, {-0.72f, 0.62f}}, 0.17f),
+                            shape_distance(p, {{0.72f, -0.66f}, {0.80f, -0.66f}, {0.80f, 0.66f}, {0.72f, 0.66f}}, 0.12f));
+        case kIconRepeat: {
+            /* The usual loop: each half ends in an arrow, and the second one is the first turned round. */
+            static const std::vector<Pt> path = [] {
+                std::vector<Pt> v = arc_line(-0.50f, -0.10f, 0.46f, 0.5f, 0.75f);
+                v.insert(v.begin(), Pt{-0.96f, 0.04f});
+                v.push_back({0.50f, -0.56f});
+                return v;
+            }();
+            float d = 1e9f;
+            for (int half = 0; half < 2; ++half, p = {-p.x, -p.y})
+                d = std::min({d, line_distance(p, path, 0.27f),
+                              shape_distance(p, {{0.44f, -0.88f}, {0.88f, -0.56f}, {0.44f, -0.24f}}, 0.08f)});
+            return d;
         }
-        glEnd();
+        default: {
+            float d = shape_distance(p, {{-0.98f, -0.24f}, {-0.64f, -0.24f}, {-0.18f, -0.68f}, {-0.18f, 0.68f},
+                                         {-0.64f, 0.24f}, {-0.98f, 0.24f}}, 0.10f);
+            if (icon == kIconMute)
+                return std::min({d, line_distance(p, {{0.28f, -0.30f}, {0.88f, 0.30f}}, 0.20f),
+                                 line_distance(p, {{0.28f, 0.30f}, {0.88f, -0.30f}}, 0.20f)});
+            d = std::min(d, line_distance(p, arc_line(-0.12f, 0, 0.48f, -0.13f, 0.13f), 0.18f));
+            if (icon == kIconLoud) d = std::min(d, line_distance(p, arc_line(-0.12f, 0, 0.92f, -0.14f, 0.14f), 0.18f));
+            return d;
+        }
     }
+}
+
+/* Each symbol as a picture: white, a little darker at the foot, with a dark edge and a soft shadow, like the
+ * game's own buttons. Drawn big, with mipmaps, so the edges are smooth at any window size. */
+void make_icons() {
+    constexpr int kSize = 128;
+    glGenTextures(kIcons, g_icons);
+    std::vector<std::uint8_t> px((std::size_t)kSize * kSize * 4);
+    auto cover = [](float d, float soft) { return std::max(0.0f, std::min(1.0f, 0.5f - d / soft)); };
+    for (int icon = 0; icon < kIcons; ++icon) {
+        for (int y = 0; y < kSize; ++y) {
+            for (int x = 0; x < kSize; ++x) {
+                const float unit = 2 * kIconReach / kSize;
+                const Pt p{((float)x + 0.5f) * unit - kIconReach, ((float)y + 0.5f) * unit - kIconReach};
+                const float d = icon_distance(icon, p);
+                const float face = cover(d, unit * 1.5f), edge = cover(d - 0.11f, unit * 1.5f) * 0.80f;
+                const float shadow = cover(icon_distance(icon, {p.x, p.y - 0.12f}) - 0.10f, 0.22f) * 0.45f;
+                const float under = edge + shadow * (1 - edge), alpha = face + under * (1 - face);
+                const float white = 1.0f - 0.13f * std::max(0.0f, std::min(1.0f, p.y * 0.5f + 0.5f));
+                const float dark[3] = {0.10f, 0.05f, 0.17f}, lit[3] = {white, white, std::min(1.0f, white + 0.05f)};
+                std::uint8_t *o = &px[((std::size_t)y * kSize + (std::size_t)x) * 4];
+                for (int k = 0; k < 3; ++k) {
+                    const float c = alpha > 0 ? (lit[k] * face + dark[k] * under * (1 - face)) / alpha : dark[k];
+                    o[k] = (std::uint8_t)std::lrint(c * 255);
+                }
+                o[3] = (std::uint8_t)std::lrint(alpha * 255);
+            }
+        }
+        glBindTexture(GL_TEXTURE_2D, g_icons[icon]);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kSize, kSize, 0, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+        glGenerateMipmap(GL_TEXTURE_2D);
+    }
+}
+
+/* A symbol `h` high around (cx, cy). */
+void draw_icon(int icon, float cx, float cy, float h) {
+    if (!g_icons[0]) make_icons();
+    const float r = h * 0.5f * kIconReach;
     glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, g_icons[icon]);
+    glColor4f(1, 1, 1, 1);
+    glBegin(GL_QUADS);
+    glTexCoord2f(0, 0); glVertex2f(cx - r, cy - r);
+    glTexCoord2f(1, 0); glVertex2f(cx + r, cy - r);
+    glTexCoord2f(1, 1); glVertex2f(cx + r, cy + r);
+    glTexCoord2f(0, 1); glVertex2f(cx - r, cy + r);
+    glEnd();
 }
 
 std::string clock_text(double seconds) {
@@ -550,7 +624,7 @@ void draw_list(const Layout &L, const jukebox::PlayerState &st, float win_h) {
                      "Die Musik konnte nicht aus der Spieldatei gelesen werden",
                      "Não foi possível ler a música do arquivo de dados do jogo",
                      "Impossibile leggere la musica dal file di dati del gioco")
-                : L6("Loading...", "Cargando...", "Chargement...", "Lädt...", "Carregando...", "Caricamento...");
+                : L6("Loading...", "Cargando...", "Chargement...", "Laden...", "Carregando...", "Caricamento...");
         const float fs = s * 0.7f;
         const std::string line = fit(msg, false, fs, box.w - 40 * s);
         draw_text(line.c_str(), false, box.x + (box.w - text_width(line.c_str(), false, fs)) * 0.5f, box.y + box.h * 0.52f,
@@ -589,7 +663,7 @@ void draw_list(const Layout &L, const jukebox::PlayerState &st, float win_h) {
         const float fs = s * 0.66f;
         const std::string name = fit(g_songs[(std::size_t)r.song].name[lang], false, fs, row.w - 100 * s);
         draw_text(name.c_str(), false, row.x + 60 * s, row.y + row.h * 0.5f + 11 * s, fs, 1, 1, 1);
-        if (now) draw_icon(st.playing ? Icon::Play : Icon::Pause, row.x + 32 * s, row.y + row.h * 0.5f, 24 * s);
+        if (now) draw_icon(st.playing ? kIconPlay : kIconPause, row.x + 32 * s, row.y + row.h * 0.5f, 24 * s);
         if (g_show_sel && r.song == g_sel) focus = row;
     }
     if (focus.w > 0 && !pvz2_gamepad_pointing()) pvz2_gamepad_draw_focus_box(focus.x, focus.y, focus.w, focus.h, 1080.0f * s);
@@ -618,7 +692,7 @@ void draw_controls(const Layout &L, const jukebox::PlayerState &st) {
             title += std::string(": ") + L6("could not be played", "no se pudo reproducir", "lecture impossible",
                                             "nicht abspielbar", "não foi possível reproduzir", "impossibile riprodurlo");
     } else {
-        title = L6("Pick a song", "Elige una canción", "Choisis un morceau", "Wähle ein Lied", "Escolha uma música",
+        title = L6("Pick a song", "Elige una canción", "Choisissez un morceau", "Wähle ein Lied", "Escolha uma música",
                    "Scegli un brano");
     }
     float fs = s * 0.72f;
@@ -639,9 +713,9 @@ void draw_controls(const Layout &L, const jukebox::PlayerState &st) {
         const Rect r = L.at(kBtn[i]);
         const bool down = g_btn_down == i;
         draw_button_tex(i == kRepeat && g_repeat ? g_tex_on_up : down ? g_tex_btn_down : g_tex_btn_up, r.x, r.y, r.w, r.h);
-        const Icon icon = i == kRepeat ? Icon::Repeat : i == kPrev ? Icon::Prev : i == kNext ? Icon::Next
-                          : st.playing ? Icon::Pause : Icon::Play;
-        draw_icon(icon, r.x + r.w * 0.5f, r.y + r.h * 0.5f + (down ? 2 * s : 0.0f), (i == kPlay ? 40 : 34) * s);
+        const int icon = i == kRepeat ? kIconRepeat : i == kPrev ? kIconPrev : i == kNext ? kIconNext
+                         : st.playing ? kIconPause : kIconPlay;
+        draw_icon(icon, r.x + r.w * 0.5f, r.y + r.h * 0.5f + (down ? 2 * s : 0.0f), (i == kPlay ? 50 : 42) * s);
         pvz2_gamepad_draw_prompt(kPrompt[i], r.x + r.w - 4 * s, r.y + r.h - 6 * s, 40 * s);
     }
     /* What the repeat button does, next to it. */
@@ -655,7 +729,7 @@ void draw_controls(const Layout &L, const jukebox::PlayerState &st) {
     }
 
     const Rect vol = L.at(kVolume);
-    draw_icon(Icon::Speaker, vol.x - 36 * s, vol.y + vol.h * 0.5f, 40 * s, 1.0f, g_volume == 0 ? 0 : g_volume < 50 ? 1 : 2);
+    draw_icon(g_volume == 0 ? kIconMute : g_volume < 50 ? kIconLow : kIconLoud, vol.x - 43 * s, vol.y + vol.h * 0.5f, 40 * s);
     draw_slider(vol, (float)g_volume / 100.0f, s, 0.60f, 0.45f, 0.95f);
     pvz2_gamepad_draw_prompt(DPAD_H, vol.x + vol.w * 0.5f, vol.y + 42 * s, 38 * s);
     if (g_volume_ms != 0 && SDL_GetTicks() - g_volume_ms < 1500) {
@@ -675,9 +749,7 @@ void draw_screen(float win_w, float win_h) {
 
     glDisable(GL_TEXTURE_2D);
     glColor4f(0, 0, 0, 0.5f);
-    glBegin(GL_TRIANGLES);
-    quad(0, 0, win_w, win_h);
-    glEnd();
+    glRectf(0, 0, win_w, win_h);
     glEnable(GL_TEXTURE_2D);
     draw_tex(g_tex_menu, L.mx, L.my, L.mw, L.mh);
     const char *title = "Jukebox";
@@ -805,6 +877,21 @@ void mouse(const SDL_Event *e) {
     }
 }
 
+/* Four times a second: the presence thread only looks once per second. */
+void tell_discord() {
+    static Uint32 s_next = 0;
+    if ((Sint32)(SDL_GetTicks() - s_next) < 0) return;
+    s_next = SDL_GetTicks() + 250;
+    const jukebox::PlayerState st = jukebox::player_state();
+    if (st.song < 0 || st.song >= (int)g_songs.size() || st.failed)
+        return pvz2_presence_set_jukebox(PVZ2_JUKEBOX_CHOOSING, nullptr, nullptr, nullptr, 0, 0);
+    const jukebox::SongInfo &i = g_songs[(std::size_t)st.song];
+    const int lang = lang_idx();
+    pvz2_presence_set_jukebox(st.playing ? PVZ2_JUKEBOX_PLAYING : PVZ2_JUKEBOX_PAUSED, i.name[lang].c_str(),
+                              i.group == 0 ? "Plants vs. Zombies 2" : jukebox::group_name(i.group, lang),
+                              jukebox::group_name(i.group, 0), st.position, st.total);
+}
+
 }  // namespace
 
 extern "C" {
@@ -832,6 +919,7 @@ void jukebox_screen_request_open(void) {
 
 void jukebox_screen_close(void) {
     if (!g_open) return;
+    pvz2_presence_set_jukebox(PVZ2_JUKEBOX_CLOSED, nullptr, nullptr, nullptr, 0, 0);
     if (g_drag == Drag::Volume) pvz2_config_update_jukebox_volume(g_volume);
     g_open = false;
     jukebox::player_stop();
@@ -923,6 +1011,7 @@ void jukebox_screen_draw(SDL_Window *window) {
         else if (g_pad_held == SDL_CONTROLLER_BUTTON_DPAD_DOWN) move_sel(1);
         else set_volume(g_volume + (g_pad_held == SDL_CONTROLLER_BUTTON_DPAD_LEFT ? -5 : 5), false);
     }
+    tell_discord();
     draw_all(window);
 }
 
@@ -934,6 +1023,8 @@ void jukebox_screen_shutdown(void) {
         if (t->id) glDeleteTextures(1, &t->id);
         *t = FTex{};
     }
+    if (g_icons[0]) glDeleteTextures(kIcons, g_icons);
+    g_icons[0] = 0;
     g_font.unload();
     g_loaded = false;
 }
