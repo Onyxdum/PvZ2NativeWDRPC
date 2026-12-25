@@ -12,6 +12,12 @@ list(APPEND SOURCE_FILES ../stb/stb_vorbis.c)
 if (WIN32)
     add_executable(pvz2native WIN32 ${SOURCE_FILES})
     target_sources(pvz2native PRIVATE windows_resources.rc)
+    # The .rc includes the manifest; CMake does not see that dependency by itself.
+    set_source_files_properties(windows_resources.rc PROPERTIES OBJECT_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/pvz2.manifest")
+    if (MSVC)
+        target_link_options(pvz2native PRIVATE /MANIFEST:NO) # the .rc brings its own
+    endif()
 else()
     add_executable(pvz2native ${SOURCE_FILES})
 endif()

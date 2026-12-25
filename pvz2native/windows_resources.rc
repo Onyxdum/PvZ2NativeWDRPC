@@ -1,4 +1,8 @@
 1 ICON "../assets/icon.ico"
+
+/* Application manifest (type 24): UTF-8 as the ANSI code page */
+1 24 "pvz2.manifest"
+
 100 CURSOR "../assets/cursor.cur"
 101 RCDATA "../assets/splash.bmp"
 102 RCDATA "../assets/splash_bar_fill.bmp"
