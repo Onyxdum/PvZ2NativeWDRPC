@@ -149,6 +149,7 @@ struct CloudStrings {
     const char *import452_safety_fail;
     const char *import452_title;
     const char *import452_ok;
+    const char *too_big;
 };
 
 static const CloudStrings kCloudEN = {
@@ -206,7 +207,8 @@ static const CloudStrings kCloudEN = {
     "Your save in this version will be replaced by your 4.5.2 cloud save. A copy of it goes to the cloud and to cloud_backups first.",
     "Could not save a copy of your current save to the cloud first, so nothing was changed",
     "Bring over your 4.5.2 save?",
-    "Bring over"
+    "Bring over",
+    "The save is too big for the cloud (16 MB at most). Use Export instead"
 };
 
 static const CloudStrings kCloudES = {
@@ -264,7 +266,8 @@ static const CloudStrings kCloudES = {
     "Tu partida de esta versión se sustituirá por la de la 4.5.2 de la nube. Antes se guarda una copia en la nube y otra en cloud_backups.",
     "No se pudo guardar antes una copia de tu partida actual en la nube, así que no se ha cambiado nada",
     "¿Traer la partida de la 4.5.2?",
-    "Traer"
+    "Traer",
+    "La partida es demasiado grande para la nube (16 MB como máximo). Usa Exportar"
 };
 
 static const CloudStrings kCloudFR = {
@@ -322,7 +325,8 @@ static const CloudStrings kCloudFR = {
     "Votre sauvegarde de cette version sera remplacée par celle de la 4.5.2 du cloud. Une copie est d'abord envoyée dans le cloud et dans cloud_backups.",
     "Impossible d'abord d'envoyer une copie de votre sauvegarde actuelle dans le cloud, rien n'a été modifié",
     "Récupérer la sauvegarde 4.5.2 ?",
-    "Récupérer"
+    "Récupérer",
+    "La sauvegarde est trop volumineuse pour le cloud (16 Mo maximum). Utilisez Exporter"
 };
 
 static const CloudStrings kCloudDE = {
@@ -380,7 +384,8 @@ static const CloudStrings kCloudDE = {
     "Dein Spielstand dieser Version wird durch den 4.5.2-Spielstand aus der Cloud ersetzt. Vorher wird eine Kopie in die Cloud und nach cloud_backups gesichert.",
     "Es konnte vorher keine Kopie deines aktuellen Spielstands in die Cloud gesendet werden, nichts wurde geändert",
     "4.5.2-Spielstand übernehmen?",
-    "Übernehmen"
+    "Übernehmen",
+    "Der Spielstand ist zu groß für die Cloud (höchstens 16 MB). Verwende Exportieren"
 };
 
 static const CloudStrings kCloudPT = {
@@ -438,7 +443,8 @@ static const CloudStrings kCloudPT = {
     "Seu jogo desta versão será substituído pelo da 4.5.2 na nuvem. Antes, uma cópia vai para a nuvem e outra para cloud_backups.",
     "Não foi possível enviar antes uma cópia do seu jogo atual para a nuvem, então nada foi alterado",
     "Trazer o jogo da 4.5.2?",
-    "Trazer"
+    "Trazer",
+    "O jogo salvo é grande demais para a nuvem (máximo de 16 MB). Use Exportar"
 };
 
 static const CloudStrings kCloudIT = {
@@ -496,7 +502,8 @@ static const CloudStrings kCloudIT = {
     "Il salvataggio di questa versione sarà sostituito da quello 4.5.2 nel cloud. Prima ne viene salvata una copia nel cloud e una in cloud_backups.",
     "Impossibile salvare prima una copia del salvataggio attuale nel cloud, quindi non è stato cambiato nulla",
     "Portare qui il salvataggio 4.5.2?",
-    "Porta qui"
+    "Porta qui",
+    "Il salvataggio è troppo grande per il cloud (massimo 16 MB). Usa Esporta"
 };
 
 const CloudStrings *get_cloud_strings(const char *locale = nullptr) {
@@ -646,6 +653,24 @@ fs::path local_userdata_dir() {
     return fs::path("userdata");
 }
 
+/* Files under userdata/ that are not part of the save: what the game or the port downloads again by itself
+ * (server files, pictures) and what only concerns this PC. They stay out of cloud saves, exports and backups,
+ * and are ignored in older saves that still carry them. `rel` is relative to userdata/, with '/'. */
+bool is_not_save_data(const std::string &rel) {
+    static const char *const kPrefixes[] = {"CDN.", "resumableDownload"};
+    static const char *const kNames[] = {"cdn_server",    "draper_cache",
+                                         "friend_avatars", "joust_avatars",
+                                         "joust_schedule_server.rton", "nonsteam-achievements.zip",
+                                         "MillenniumInstaller-Windows.exe", "updater_result.txt",
+                                         "updater_skipped_version.txt"};
+    for (const char *p : kPrefixes)
+        if (rel.rfind(p, 0) == 0) return true;
+    const std::string top = rel.substr(0, rel.find('/'));
+    for (const char *n : kNames)
+        if (top == n) return true;
+    return false;
+}
+
 std::vector<SaveFileEntry> collect_local_save_files() {
     std::vector<SaveFileEntry> out;
     std::error_code ec;
@@ -663,9 +688,7 @@ std::vector<SaveFileEntry> collect_local_save_files() {
             fs::path rel = fs::relative(it->path(), udir, ec);
             if (ec) continue;
             std::string rel_s = rel.generic_string();
-            if (rel_s.rfind("CDN.", 0) == 0 || rel_s.rfind("resumableDownload", 0) == 0) {
-                continue;
-            }
+            if (is_not_save_data(rel_s)) continue;
             out.push_back({"userdata/" + rel_s, it->path()});
         }
     }
@@ -919,6 +942,7 @@ int unpack_bundle_checked(const std::string &json, std::size_t *restored_out, bo
         if (!parse_str(b64)) break;
         if (rel_path.find("..") != std::string::npos) continue;
         if (rel_path.rfind("save/", 0) != 0 && rel_path.rfind("userdata/", 0) != 0) continue;
+        if (rel_path.rfind("userdata/", 0) == 0 && is_not_save_data(rel_path.substr(9))) continue;
         entries.emplace_back(rel_path, base64_decode(b64));
     }
     if (entries.empty()) return 0;
@@ -1531,6 +1555,9 @@ const char *session_expired_text(const char *locale) {
 }
 
 /* The cloud server's answer when Discord no longer accepts the session. */
+/* cloud-server/server.py, MAX_BODY_BYTES. */
+constexpr std::size_t kMaxServerSave = 16u * 1024u * 1024u;
+
 bool session_refused(int curl_rc, const std::string &body) {
     return curl_rc == 22 && body.find("unauthorized_discord_token") != std::string::npos;
 }
@@ -1698,6 +1725,14 @@ bool http_server_upload(const std::string &base_url, bool is_nas, char *status_o
         return false;
     }
 
+    /* Checked here too: a server that refuses the size closes the connection halfway through the upload. */
+    if (is_nas && bundle.size() > kMaxServerSave) {
+        pvz2_log("[cloud] save not uploaded: %zu bytes (%zu files), the server takes %zu", bundle.size(), count,
+                 kMaxServerSave);
+        std::snprintf(status_out, cap, "%s", cs->too_big);
+        return false;
+    }
+
     const fs::path tmp = fs::temp_directory_path() / "pvz2_cloud_upload.json";
     {
         std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
@@ -1720,6 +1755,7 @@ bool http_server_upload(const std::string &base_url, bool is_nas, char *status_o
     int rc = run_cmd_quiet(cmd);
     fs::remove(tmp, ec);
     bool refused = false;
+    bool too_big = false;
     {
         std::vector<std::uint8_t> body;
         read_file_bytes(resp, body);
@@ -1729,6 +1765,7 @@ bool http_server_upload(const std::string &base_url, bool is_nas, char *status_o
                  text.empty() ? "(nothing)" : text.c_str());
         fs::remove(resp, ec);
         refused = session_refused(rc, text);
+        too_big = rc == 22 && text.find("invalid_payload_size") != std::string::npos;
     }
 
     if (refused) {
@@ -1738,6 +1775,10 @@ bool http_server_upload(const std::string &base_url, bool is_nas, char *status_o
             std::snprintf(status_out, cap, "%s", session_expired_text(nullptr));
             return false;
         }
+    }
+    if (too_big) {
+        std::snprintf(status_out, cap, "%s", cs->too_big);
+        return false;
     }
     if (rc != 0) {
         std::snprintf(status_out, cap, cs->conn_failed_fmt,
@@ -1767,7 +1808,7 @@ bool http_server_download(const std::string &base_url, bool is_nas, char *status
     const std::string url = build_http_save_endpoint(base_url);
     const std::string token = g_cfg.auth_discord_token;
     const std::string cmd =
-        "curl -sS --fail-with-body -m 15 -H \"X-Discord-Id: " + safe_id_slug(g_cfg.auth_discord_id) + "\" "
+        "curl -sS --fail-with-body --connect-timeout 15 -m 60 -H \"X-Discord-Id: " + safe_id_slug(g_cfg.auth_discord_id) + "\" "
         "-H \"Authorization: Bearer " + token + "\" "
         "-o \"" + tmp.string() + "\" \"" + url + "\"";
     int rc = run_cmd_quiet(cmd);
