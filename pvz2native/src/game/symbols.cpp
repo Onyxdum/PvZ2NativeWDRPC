@@ -298,7 +298,7 @@ const GameSymbols kVersions[] = {
              * past the end of the file-backed data, i.e. the .bss global itself. */
             .app_driver     = 0x135db24,
             .lawn_app_got   = 0x12e87bc,
-            .gsm_got        = 0x12e87c0,
+            .gsm_got        = 0x12e87b0, /* the GameStateManager slot, as start_level_obj_got */
             .world_map_slot = 0,
             .lawn_app_board = 1724,
             .board_state    = 152,
