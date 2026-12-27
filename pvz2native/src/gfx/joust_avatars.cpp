@@ -115,7 +115,12 @@ void load_picture(std::string url) {
     if (bytes.empty()) {
         std::error_code ec;
         std::filesystem::create_directories("userdata/joust_avatars", ec);
-        run_hidden("curl -sS -f -m 15 -o \"" + file + "\" \"" + url + "\"");
+        /* Beside the cache first: a download cut short leaves a part of the file, which must not be kept. */
+        const std::string part = file + ".part";
+        if (run_hidden("curl -sS -f -m 15 -o \"" + part + "\" \"" + url + "\"") == 0)
+            std::filesystem::rename(part, file, ec);
+        else
+            std::filesystem::remove(part, ec);
         bytes = host_files::read(file);
     }
     int w = 0, h = 0, n = 0;
@@ -126,6 +131,8 @@ void load_picture(std::string url) {
     p.loading = false;
     if (px == nullptr || w <= 0 || h <= 0) {
         if (px) stbi_image_free(px);
+        std::error_code ec;
+        std::filesystem::remove(file, ec); /* downloaded again the next time the server names it */
         pvz2_log("[joust] avatar picture could not be loaded: %s", url.c_str());
         return;
     }
@@ -280,9 +287,10 @@ bool decode_image(const std::vector<std::uint8_t> &bytes, int &w, int &h, std::v
 void set_picture(int icon, const std::string &url) {
     if (icon < kFirstDiscordIcon || icon >= kIcons || !url_allowed(url)) return;
     std::lock_guard<std::mutex> lk(g_lock);
-    if (g_icon_url[icon] == url) return;
-    g_icon_url[icon] = url;
-    mark_icon_dirty(icon);
+    if (g_icon_url[icon] != url) {
+        g_icon_url[icon] = url;
+        mark_icon_dirty(icon);
+    }
     Picture &p = g_pictures[url];
     if (!p.ready && !p.loading) {
         p.loading = true;

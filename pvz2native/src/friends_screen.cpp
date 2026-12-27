@@ -98,11 +98,12 @@ enum class ListState { Loading, NotLinked, Ready, Error };
 struct Picture {
     std::vector<std::uint8_t> rgba; /* kPicSide x kPicSide, round */
     bool ready = false;
-    bool failed = false;
+    int failed = 0; /* downloads that gave no picture */
     GLuint tex = 0; /* main thread */
 };
 
 constexpr int kPicSide = 128;
+constexpr int kPicTries = 5;
 constexpr int kStatusEverySeconds = 60;
 
 /* Never destroyed: at exit the worker is detached and may still be inside curl, so what it touches has to
@@ -247,7 +248,12 @@ void load_picture(const std::string &url) {
     if (bytes.empty()) {
         std::error_code ec;
         std::filesystem::create_directories("userdata/friend_avatars", ec);
-        run_hidden("curl -sS -f -m 15 -o \"" + std::string(name) + "\" \"" + url + "\"");
+        /* Beside the cache first: a download cut short leaves a part of the file, which must not be kept. */
+        const std::string part = std::string(name) + ".part";
+        if (run_hidden("curl -sS -f -m 15 -o \"" + part + "\" \"" + url + "\"") == 0)
+            std::filesystem::rename(part, name, ec);
+        else
+            std::filesystem::remove(part, ec);
         bytes = host_files::read(name);
     }
     int w = 0, hgt = 0, n = 0;
@@ -280,7 +286,9 @@ void load_picture(const std::string &url) {
     Picture &p = g_pics[url];
     if (out.empty()) {
         pvz2_log("[friends] picture could not be loaded (%zu bytes): %s", bytes.size(), url.c_str());
-        p.failed = true;
+        std::error_code ec;
+        std::filesystem::remove(name, ec);
+        ++p.failed; /* tried again with the next status, kPicTries times in all */
     } else {
         p.rgba = std::move(out);
         p.ready = true;
@@ -429,9 +437,9 @@ void sync_once() {
         g_friends = std::move(merged);
         g_state = ListState::Ready;
         for (const Friend &fr : g_friends)
-            if (url_allowed(fr.avatar) && g_pics.find(fr.avatar) == g_pics.end()) {
-                g_pics[fr.avatar];
-                to_load.push_back(fr.avatar);
+            if (url_allowed(fr.avatar)) {
+                const auto [it, added] = g_pics.try_emplace(fr.avatar);
+                if (added || (it->second.failed > 0 && it->second.failed < kPicTries)) to_load.push_back(fr.avatar);
             }
     }
     pvz2_log("[friends] status sent (%s, %d plants, %d worlds, %d levels); %zu other player(s)",
