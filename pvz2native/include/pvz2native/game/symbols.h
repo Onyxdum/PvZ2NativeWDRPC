@@ -287,7 +287,6 @@ struct GameSymbols {
          * screen+0xa0; data+0x64 is the opponent's score shown on it. (0x6b105c, once hooked here as
          * "GetOpponentScore", returns the opponent's PLANT LIST -- returning a score from it broke the list.) */
         std::uint32_t joust_results_set_data_fn;
-        std::uint32_t joust_level_start_fn;
         std::uint32_t joust_finish_match_fn;
         std::uint32_t joust_matchmaking_enter_fn;
         std::uint32_t joust_matchmaking_dtor_fn;

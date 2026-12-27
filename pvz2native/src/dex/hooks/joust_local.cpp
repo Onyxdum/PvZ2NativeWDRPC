@@ -1113,8 +1113,15 @@ int joust_live_rival_score() {
     return rival <= local / 2 ? rival : local / 2;
 }
 
-void joust_live_on_level_frame() {
-    if (g_live.active.load(std::memory_order_relaxed)) g_live.level_running.store(true, std::memory_order_relaxed);
+/* Every frame with the match clock running, so never in the seed chooser. The first one tells the server that this
+ * player is ready: it takes no score from a player before that. True on that first frame. */
+bool joust_live_on_level_frame() {
+    if (!g_live.active.load(std::memory_order_relaxed)) return false;
+    g_live.level_running.store(true, std::memory_order_relaxed);
+    if (g_live.local_ready.exchange(true, std::memory_order_relaxed)) return false;
+    g_live.ready_since_ms.store(steady_now_ms(), std::memory_order_relaxed);
+    pvz2_log("[joust-live] local player ready (waiting for rival sync)");
+    return true;
 }
 
 bool joust_live_take_forced_end() {
@@ -1122,14 +1129,6 @@ bool joust_live_take_forced_end() {
         g_live.local_finished.load(std::memory_order_relaxed))
         return false;
     return !g_live.end_forced.exchange(true, std::memory_order_relaxed);
-}
-
-void joust_live_on_local_ready() {
-    if (!g_live.active.load(std::memory_order_relaxed)) return;
-    if (!g_live.local_ready.exchange(true, std::memory_order_relaxed)) {
-        g_live.ready_since_ms.store(steady_now_ms(), std::memory_order_relaxed);
-        pvz2_log("[joust-live] local player ready (waiting for rival sync)");
-    }
 }
 
 void joust_live_on_local_finished() {

@@ -338,7 +338,6 @@ const GameSymbols kVersions[] = {
             .joust_hud_set_right_score_fn = 0x1d6534, /* AdaptorJoustPlayMeterHUD::SetRightScore(hud, score) */
             .joust_hud_set_timer_fn       = 0x1d695c, /* AdaptorJoustPlayMeterHUD::SetTimer(hud, seconds) */
             .joust_results_set_data_fn    = 0x1d84b8, /* AdaptorJoustResultsScreen: copy results data */
-            .joust_level_start_fn         = 0x6a06d4, /* JoustGameModule::OnLevelStart() */
             .joust_finish_match_fn        = 0x6a0644, /* JoustGameModule::FinishMatch() */
             .joust_matchmaking_enter_fn   = 0x1d1584, /* AdaptorJoustMatchmakingScreen::OnEnter() */
             .joust_matchmaking_dtor_fn    = 0x1d2418, /* AdaptorJoustMatchmakingScreen::~Adaptor() */

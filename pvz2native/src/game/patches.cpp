@@ -1494,17 +1494,6 @@ void game_apply_late_patches(pvz2_elf_image_t *img) {
                        },
                        "Live Battlez results score");
     }
-    if (sym().patch.joust_level_start_fn != 0) {
-        install_svc_at(img, sym().patch.joust_level_start_fn, 0xe92d4830u, "joust.level_start",
-                       [](GuestCall &call) {
-                           g_live_last_pushed_rival.store(-1, std::memory_order_relaxed);
-                           dex::joust_live_on_local_ready();
-                           emulate_push(call, {4, 5, 11}, call.lr());
-                           call.no_return();
-                           call.regs[15] = call.img->so_base + sym().patch.joust_level_start_fn + 4;
-                       },
-                       "Live Battlez start sync");
-    }
     if (sym().patch.joust_finish_match_fn != 0) {
         install_svc_at(img, sym().patch.joust_finish_match_fn, 0xe92d4c10u, "joust.finish_match",
                        [](GuestCall &call) {
@@ -1535,7 +1524,9 @@ void game_apply_late_patches(pvz2_elf_image_t *img) {
                            /* +0x1c: the level is running (Update itself returns at once otherwise). */
                            const bool running =
                                module != 0 && call.in_bounds(module + 0x1cu, 1) && call.read8(module + 0x1cu) != 0;
-                           if (running) dex::joust_live_on_level_frame();
+                           /* First frame of the match clock: the rival's score is pushed to the HUD anew. */
+                           if (running && dex::joust_live_on_level_frame())
+                               g_live_last_pushed_rival.store(-1, std::memory_order_relaxed);
                            if (running && dex::joust_live_take_forced_end()) {
                                pvz2_log("[joust-live] rival gave up: ending the match (module 0x%08x)", module);
                                call.no_return();

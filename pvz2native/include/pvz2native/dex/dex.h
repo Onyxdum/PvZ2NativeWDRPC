@@ -251,8 +251,7 @@ int joust_live_rival_score();
  * the caller ends the match now (patches.cpp, JoustGameModule::Update hook). */
 bool joust_live_take_forced_end();
 /* A frame of a running Battlez level (JoustGameModule::Update with the level started). */
-void joust_live_on_level_frame();
-void joust_live_on_local_ready();
+bool joust_live_on_level_frame();
 void joust_live_on_local_finished();
 void joust_set_matchmaking_adaptor(std::uint32_t adaptor);
 std::uint32_t joust_get_matchmaking_adaptor();
