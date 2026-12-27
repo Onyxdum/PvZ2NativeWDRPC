@@ -8,7 +8,7 @@
 #include <SDL.h>
 
 #include <stdio.h>
-#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+#if defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__)
 #include <immintrin.h>
 #endif
 
@@ -73,7 +73,7 @@ void pvz2_frame_limit_wait(void) {
             now = SDL_GetPerformanceCounter();
         }
         while (now < g_next_frame) {
-#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+#if defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__)
             _mm_pause();
 #endif
             now = SDL_GetPerformanceCounter();
