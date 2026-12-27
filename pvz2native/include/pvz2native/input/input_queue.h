@@ -83,6 +83,8 @@ int pvz2_game_on_main_menu(void);
 
 /* Returns 1 while the game is changing screens: the new one may already be the current state but still be loading. */
 int pvz2_game_in_transition(void);
+/* The level is showing its zombies or its seed chooser, paused or not. */
+int pvz2_game_board_in_intro(void);
 
 /* 6.6.1 only: the screen after PLAY that asks for Adventure or Battlez. */
 int pvz2_game_on_mode_selector(void);

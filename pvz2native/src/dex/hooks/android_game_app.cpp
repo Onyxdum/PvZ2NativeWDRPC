@@ -1446,6 +1446,11 @@ extern "C" int pvz2_game_in_level_intro(void) {
                : 0;
 }
 
+extern "C" int pvz2_game_board_in_intro(void) {
+    std::lock_guard<std::mutex> lk(pvz2native::dex::g_crashlytics_mu);
+    return pvz2native::dex::g_current_board_state == "LevelIntro" ? 1 : 0;
+}
+
 extern "C" int pvz2_game_on_world_map(void) {
     std::lock_guard<std::mutex> lk(pvz2native::dex::g_crashlytics_mu);
     return pvz2native::dex::g_current_gsm_state == "GAME_WorldMap" ? 1 : 0;

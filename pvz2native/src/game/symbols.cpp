@@ -236,6 +236,13 @@ const GameSymbols kVersions[] = {
             .mold_plant_cmp        = 0x7dd8bc,
             .mold_plant_refuse     = 0x7dd8d0,
             .mold_plant_allow      = 0x7dd90c,
+            .turf_draw_at = 0x484658, .turf_draw_word = 0xea1a7c63, /* b Graphics::DrawImage */
+            .turf_draw_fn = 0xb237ec, .turf_draw_next = 0, .image_part_fn = 0xb239b4,
+            .image_by_ref_fn = 0x164be0,
+            .turf_app_got = 0x110c734, .board_row_kind_at = 0xfc, .board_tile_locked_at = 0x228, .board_row_mower_at = 0x255,
+            .sod_roll_class_fn = 0x30fad8, .sod_roll_new_fn = 0x1c47f8, .sod_roll_place_fn = 0x7d2ba8,
+            .sod_roll_anim_fn = 0x2e854c, .sod_roll_use_fn = 0x311444, .sod_roll_play_fn = 0x3116d8,
+            .sod_roll_ref = 0x116cea8, .game_time_ptr = 0x115bca0,
             .nightshade_init_fn  = 0x61fa30, /* PlantNightshade::Init (push {r4, lr}) */
             .zomboss_node_init_reveal = { 0x8b3120, 0x8b31cc }, /* SetupZombossNodeState: ldr r1,[r0,#0x88] -> #0x8c */
             .unlock_seq_child_check   = 0x8c62a4, /* ActionUnlockNodesSequence: cmp r7,#1 before SetLocked */
@@ -354,6 +361,13 @@ const GameSymbols kVersions[] = {
             .text_exists_push    = 0xe92d4830, /* push {r4, r5, fp, lr} */
             .text_translate_fn   = 0xbab1fc,
             .text_translate_push = 0xe92d4830, /* push {r4, r5, fp, lr} */
+            .turf_draw_at = 0x785614, .turf_draw_word = 0xeb11cab5, /* bl Graphics::DrawImage */
+            .turf_draw_fn = 0xbf80f0, .turf_draw_next = 0x785618, .image_part_fn = 0xbf8280,
+            .image_by_ref_fn = 0x241804,
+            .turf_app_got = 0x12e86a8, .board_row_kind_at = 0xf8, .board_tile_locked_at = 0x224, .board_row_mower_at = 0x251,
+            .sod_roll_class_fn = 0x5df678, .sod_roll_new_fn = 0x262294, .sod_roll_place_fn = 0x9fe704,
+            .sod_roll_anim_fn = 0x32bb14, .sod_roll_use_fn = 0x5e0c78, .sod_roll_play_fn = 0x5e0f4c,
+            .sod_roll_ref = 0x1355f80, .game_time_ptr = 0x134414c,
             .touch_dispatch_blx  = 0x5fbffc, /* TouchManager::DispatchTouch: blx r2 */
             .lawn_mower_update_fn = 0x6de7ac,
             .lawn_mower_row_at = 0x70, .lawn_mower_state_at = 0x74,

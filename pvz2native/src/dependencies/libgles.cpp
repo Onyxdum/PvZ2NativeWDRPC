@@ -11,6 +11,7 @@
 #include <pvz2native/log.h>
 #include <pvz2native/config.h>
 #include <pvz2native/diagnostics/verbose.h>
+#include <pvz2native/gfx/etc1.h>
 #include <pvz2native/gfx/gl_requirements.h>
 #include <pvz2native/game/sandbox.h>
 #include <pvz2native/gfx/cloud_icon.h>
@@ -1635,6 +1636,10 @@ void gl_glGetUniformLocation(GuestCall &c) {
 }
 
 }  // namespace
+
+bool pvz2_etc1_decode(const std::uint8_t *src, int src_size, int width, int height, std::vector<std::uint8_t> &rgb) {
+    return etc1_decode(src, src_size, width, height, rgb);
+}
 
 bool gl_strict_enabled() { return pvz2_config()->gl_strict != 0; }
 

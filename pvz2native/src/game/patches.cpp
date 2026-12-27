@@ -3,6 +3,7 @@
 #include <pvz2native/game/patches.h>
 #include <pvz2native/game/level_mods.h>
 #include <pvz2native/game/sandbox.h>
+#include <pvz2native/game/sandbox_art.h>
 
 #include <pvz2native/config.h>
 #include <pvz2native/dependencies/dependency.h>
@@ -1135,6 +1136,101 @@ void game_apply_late_patches(pvz2_elf_image_t *img) {
             call.no_return();
             call.regs[15] = call.img->so_base + (refuse ? p.mold_plant_refuse : p.mold_plant_allow);
         }, "sandbox mold planting");
+    }
+
+    /* The sandbox's Modern Day with bare rows, like the first levels of the tutorial: the board is told which rows
+     * are earth and the turf is drawn only on the others. */
+    if (sym().patch.turf_draw_at != 0) {
+        install_svc_at(img, sym().patch.turf_draw_at, sym().patch.turf_draw_word, "sandbox.turf", [](GuestCall &call) {
+            const auto &p = sym().patch;
+            const std::uint32_t base = call.img->so_base;
+            const std::uint32_t next = p.turf_draw_next != 0 ? base + p.turf_draw_next : call.lr();
+            const int rows = pvz2_sandbox_sod_rows();
+            const std::uint32_t g = call.regs[0], image = call.regs[1], x = call.regs[2], y = call.regs[3];
+            call.no_return();
+            if (rows < 0 || !call.in_bounds(image, 0x38)) {
+                call.regs[14] = next;
+                call.regs[15] = base + p.turf_draw_fn;
+                return;
+            }
+            const std::uint32_t slot = call.read32(base + p.turf_app_got);
+            const std::uint32_t app = slot != 0 && call.in_bounds(slot, 4) ? call.read32(slot) : 0;
+            const std::uint32_t at = app + sym().global.lawn_app_board;
+            const std::uint32_t board = app != 0 && call.in_bounds(at, 4) ? call.read32(at) : 0;
+            if (board != 0 && call.in_bounds(board, 0x300))
+                for (std::uint32_t row = 0; row < 5; ++row) {
+                    if ((rows >> row) & 1) continue;
+                    if (((pvz2_sandbox_sod_zombie_rows() >> row) & 1) == 0) {
+                        call.write32(board + p.board_row_kind_at + 4u * row, 0);
+                        call.write8(board + p.board_row_mower_at + row, 0);
+                    }
+                    for (std::uint32_t column = 0; column < 9; ++column)
+                        call.write8(board + p.board_tile_locked_at + column * 5u + row, 1);
+                }
+            /* The pictures of the edges (sandbox_art.h). They come with the lawn's own atlas, but the game never asks
+             * for them, so it has no reference to them: these are ours, and stay in the guest's memory. */
+            using namespace sandbox_art;
+            static std::uint32_t s_refs[2] = {0, 0};
+            const std::uint32_t h = call.read32(image + 0x34u);
+            std::uint32_t edges[2] = {0, 0};
+            for (int i = 0; i < 2; ++i) {
+                if (s_refs[i] == 0 && (s_refs[i] = call.rt->heap.alloc(64, call.lr())) != 0) {
+                    for (std::uint32_t at = 0; at < 64; at += 4) call.write32(s_refs[i] + at, 0);
+                    call.put_cstr(s_refs[i] + 24u, kTurfEdges[i].image);
+                    call.write32(s_refs[i] + 0xcu, s_refs[i] + 24u);
+                }
+                if (s_refs[i] != 0) edges[i] = call.call_guest(base + p.image_by_ref_fn, &s_refs[i], 1);
+                if (edges[i] != 0 && !call.in_bounds(edges[i], 0x38)) edges[i] = 0;
+            }
+            const auto scaled = [h](int v) { return v * (int)h / kTurfRowTop[5]; };
+            int left = 0, right = 1 << 20; /* the part of the lawn being drawn, from the turf's left side */
+            /* Draws the strip [from, to) of a picture, both in its own pixels, with its top left corner at (px, py). */
+            const auto strip = [&](std::uint32_t pic, int from, int to, int px, int py) {
+                const int cut = std::max(0, left - px), end = std::min((int)call.read32(pic + 0x30u), right - px);
+                if (end <= cut) return;
+                const std::uint32_t source = call.sp() - 32u;
+                call.write32(source, (std::uint32_t)cut);
+                call.write32(source + 4u, (std::uint32_t)from);
+                call.write32(source + 8u, (std::uint32_t)(end - cut));
+                call.write32(source + 12u, (std::uint32_t)(to - from));
+                const std::uint32_t args[5] = {g, pic, x + (std::uint32_t)(px + cut), y + (std::uint32_t)py, source};
+                call.call_guest(base + p.image_part_fn, args, 5);
+            };
+            const auto lay = [&](int rows) {
+                for (int row = 0; row < 5; ++row) {
+                    if (((rows >> row) & 1) == 0) continue;
+                    const int first = row;
+                    while (row < 4 && ((rows >> (row + 1)) & 1) != 0) ++row;
+                    const int in = turf_edge_in(first, row);
+                    const int top = scaled(kTurfRowTop[first]), bottom = scaled(kTurfRowTop[row + 1]);
+                    strip(image, top, bottom, 0, top);
+                    if (first > 0 && edges[first & 1] != 0) {
+                        const TurfEdge &e = kTurfEdges[first & 1];
+                        strip(edges[first & 1], 0, scaled(e.top + in), scaled(e.x), top - scaled(e.top));
+                    }
+                    if (row < 4 && edges[row & 1] != 0) {
+                        const TurfEdge &e = kTurfEdges[row & 1];
+                        strip(edges[row & 1], scaled(e.bottom - in), (int)call.read32(edges[row & 1] + 0x34u), scaled(e.x),
+                              bottom - scaled(in));
+                    }
+                }
+            };
+            const int rolled = pvz2_sandbox_sod_roll_rows();
+            std::uint32_t camera = 0;
+            float place = 0;
+            if (rolled != 0 && call.in_bounds(g + 8u, 4)) camera = call.read32(g + 8u);
+            std::memcpy(&place, &camera, 4);
+            const int reach = rolled != 0 ? std::min(pvz2_sandbox_sod_reach(place), 2000) : 2000;
+            /* Behind the rolls all the turf is there; ahead of them, that of the other rows. */
+            right = scaled(reach);
+            if (reach > 0) lay(rows);
+            if (reach < 800) {
+                left = std::max(0, right);
+                right = 1 << 20;
+                lay(rows & ~rolled);
+            }
+            call.regs[15] = next;
+        }, "sandbox bare rows");
     }
 
     /* Controller rumble from the game's own sounds: every sound event is played by name and the name is

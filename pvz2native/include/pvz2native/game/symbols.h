@@ -333,6 +333,22 @@ struct GameSymbols {
          * refused and where it is allowed. 0 = not mapped. */
         std::uint32_t mold_place_cmp, mold_place_skip, mold_place_cover;
         std::uint32_t mold_plant_cmp, mold_plant_refuse, mold_plant_allow;
+        /* The sandbox's bare rows in Modern Day. ModernStage draws the turf of the five rows as one picture:
+         * `turf_draw_at` is where it calls Graphics::DrawImage(g, image, x, y) (`turf_draw_word`; it goes on at
+         * `turf_draw_next`, 0 = the call is the function's last step) and `image_part_fn` is DrawImage(g, image, x, y,
+         * const Rect &source). `image_by_ref_fn` gives the image of a resource reference: the resource's name at +0xc and
+         * the id it is found by at +0x10 (8 bytes, 0 = not looked up yet). The board keeps the kind of each row (int, 0 = bare earth: no zombies come and no mower
+         * waits there), whether each tile is locked (bytes, column * 5 + row) and whether a row may have a mower (bytes).
+         * `turf_app_got` is the GOT slot these functions of the game take the LawnApp from (deref twice). */
+        std::uint32_t turf_draw_at, turf_draw_word, turf_draw_fn, turf_draw_next, image_part_fn, image_by_ref_fn;
+        std::uint32_t turf_app_got, board_row_kind_at, board_tile_locked_at, board_row_mower_at;
+        /* The roll of turf of the tutorial, made as its levels make it (TutorialLevel2::setupSodRollout): the class of
+         * the animated effects, the board's "new object" (board, class), its place (object, const Vector3 *, layer or
+         * -1), the animation of a resource reference, "use this animation" (object, animation, 0) and "play"
+         * (object, const std::string *label, 0). `sod_roll_ref` is the game's reference to POPANIM_EFFECTS_SODROLL and
+         * `game_time_ptr` points to the object with the level's time at +0x24 (float, seconds). */
+        std::uint32_t sod_roll_class_fn, sod_roll_new_fn, sod_roll_place_fn, sod_roll_anim_fn, sod_roll_use_fn;
+        std::uint32_t sod_roll_play_fn, sod_roll_ref, game_time_ptr;
         /* 4.5.2 only: PlantNightshade::Init (0x61fa30) calls SetNumPetals before clearing +0x10
          * (m_pfPetals), so uninitialized heap bytes make newly planted Nightshades show blue PF petals. */
         std::uint32_t nightshade_init_fn;

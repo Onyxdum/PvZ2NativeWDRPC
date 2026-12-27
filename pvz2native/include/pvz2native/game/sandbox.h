@@ -24,6 +24,17 @@ int pvz2_sandbox_level_name(char *out, int cap);
 /* 4.5.2's mold challenge covers whole columns; the sandbox's level may name its tiles instead ("MoldTiles").
  * 1 = mold on this tile, 0 = none, -1 = the level names no tiles (the game decides). */
 int pvz2_sandbox_mold_at(int column, int row);
+/* The rows with grass of the sandbox's Modern Day level ("SandboxSodRows"), bit 0 = the top one; -1 = the level does
+ * not say (all of them, as the game does it). */
+int pvz2_sandbox_sod_rows(void);
+/* The rows without grass that zombies come along all the same ("SandboxSodZombieRows"): only planting is refused. */
+int pvz2_sandbox_sod_zombie_rows(void);
+/* The rows of those whose turf is rolled out when the level starts ("SandboxSodRollRows"), 0 = none. */
+int pvz2_sandbox_sod_roll_rows(void);
+/* How far the turf of those rows is laid, in pixels of the 768 atlases from its left side: 0 before it is rolled out,
+ * a large number once it is all there. Called while the lawn is drawn, with the camera's place on the screen: the
+ * rolls start when it is back from the zombies' side. */
+int pvz2_sandbox_sod_reach(float camera);
 
 /* Native Sandbox configuration overlay, opened from the main menu's button or from Settings. */
 void pvz2_sandbox_ui_open(void);

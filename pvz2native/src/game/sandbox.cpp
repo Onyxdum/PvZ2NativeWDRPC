@@ -2,6 +2,7 @@
 #include <pvz2native/jukebox_screen.h>
 
 #include <pvz2native/config.h>
+#include <pvz2native/game/sandbox_art.h>
 #include <pvz2native/game/symbols.h>
 #include <pvz2native/host_assets.h>
 #include <pvz2native/input/input_queue.h>
@@ -37,9 +38,11 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -877,6 +880,27 @@ std::uint64_t mold_tiles_of(const std::string &json) {
     return mask;
 }
 
+/* Bit row for each number of "SandboxSodRows": [0..4]; -1 when the level does not have the list. */
+std::atomic<int> g_sod_rows{-1};
+std::atomic<int> g_sod_roll_rows{0}; /* "SandboxSodRollRows": those of them that are rolled out at the start */
+std::atomic<int> g_sod_zombie_rows{0}; /* "SandboxSodZombieRows": rows of earth with zombies and a mower */
+
+int row_list_of(const std::string &json, const char *key) {
+    std::size_t i = json.find(key);
+    if (i == std::string::npos) return 0;
+    int mask = 0;
+    for (i += std::strlen(key); i < json.size() && json[i] != ']' && json[i] != '}'; ++i)
+        if (json[i] >= '0' && json[i] <= '4') mask |= 1 << (json[i] - '0');
+    return mask;
+}
+
+void remember_sod(const std::string &json) {
+    const int rows = row_list_of(json, "\"SandboxSodRows\"");
+    g_sod_rows.store(rows != 0 ? rows : -1);
+    g_sod_zombie_rows.store(~rows & row_list_of(json, "\"SandboxSodZombieRows\""));
+    g_sod_roll_rows.store(rows & row_list_of(json, "\"SandboxSodRollRows\""));
+}
+
 /* The intro and outro lines a level file carries (see sandbox_dialogue_line). Call with g_mu held. */
 void remember_dialogue(const std::vector<std::uint8_t> &rton) {
     static const char *const kKeys[2] = {"SandboxIntroLines", "SandboxOutroLines"};
@@ -908,6 +932,7 @@ void launch_sandbox_level() {
     }
     const std::string lvl_name = extract_json_level_name(json);
     g_mold.store(mold_tiles_of(json));
+    remember_sod(json);
     {
         std::lock_guard<std::mutex> lk(g_mu);
         remember_dialogue(rton);
@@ -1043,12 +1068,12 @@ std::filesystem::path sandbox_dir() {
 }
 
 void send_http_resp(SbSocket c, int code, const char *status, const char *ctype, const std::string &body,
-                    const std::string &extra_headers = {}) {
+                    const std::string &extra_headers = {}, const char *cache = "no-store") {
     std::ostringstream hdr;
     hdr << "HTTP/1.1 " << code << " " << status << "\r\n"
         << "Content-Type: " << ctype << "\r\n"
         << "Content-Length: " << body.size() << "\r\n"
-        << "Cache-Control: no-store\r\n"
+        << "Cache-Control: " << cache << "\r\n"
         << extra_headers
         << "Connection: close\r\n\r\n";
     const std::string h = hdr.str();
@@ -1063,7 +1088,50 @@ void send_http_resp(SbSocket c, int code, const char *status, const char *ctype,
 
 void *load_raw_rc(int rc_id, int *out_size);
 
-void handle_http_client(SbSocket c) {
+/* The lawn's pictures come out of the .obb, which takes a moment: a thread of their own answers those requests,
+ * so the page, "Test in game" and the rest never wait for them. */
+struct ArtRequest {
+    SbSocket client;
+    std::string name;
+};
+std::mutex g_art_mu;
+std::condition_variable g_art_cv;
+std::deque<ArtRequest> g_art_queue;
+bool g_art_stop = false;
+std::thread g_art_thread;
+
+void art_worker() {
+    std::unique_lock<std::mutex> lk(g_art_mu);
+    while (true) {
+        const auto some = [] { return g_art_stop || !g_art_queue.empty(); };
+        if (!g_art_cv.wait_for(lk, std::chrono::seconds(5), some)) {
+            lk.unlock();
+            sandbox_art::rest();
+            lk.lock();
+            g_art_cv.wait(lk, some);
+        }
+        if (g_art_stop) break;
+        const ArtRequest r = std::move(g_art_queue.front());
+        g_art_queue.pop_front();
+        lk.unlock();
+        const pvz2_config_t *cfg = pvz2_config();
+        std::string body;
+        const char *type = "";
+        if (sandbox_art::picture(cfg ? cfg->obb_path : "", r.name, body, type))
+            send_http_resp(r.client, 200, "OK", type, body, {}, "private, max-age=3600");
+        else
+            send_http_resp(r.client, 404, "Not Found", "text/plain", "No picture");
+        sb_close_sock(r.client);
+        lk.lock();
+    }
+    for (const ArtRequest &r : g_art_queue) sb_close_sock(r.client);
+    g_art_queue.clear();
+    lk.unlock();
+    sandbox_art::rest();
+}
+
+/* True when the connection now belongs to somebody else, who closes it. */
+bool handle_http_client(SbSocket c) {
     std::string req;
     char buf[4096];
     std::size_t header_end = std::string::npos;
@@ -1086,13 +1154,13 @@ void handle_http_client(SbSocket c) {
         }
         if (header_end != std::string::npos && req.size() >= header_end + 4 + content_len) break;
     }
-    if (header_end == std::string::npos) return;
+    if (header_end == std::string::npos) return false;
 
     const std::size_t line_end = req.find("\r\n");
     const std::string line = req.substr(0, line_end);
     const std::size_t sp1 = line.find(' ');
     const std::size_t sp2 = (sp1 != std::string::npos) ? line.find(' ', sp1 + 1) : std::string::npos;
-    if (sp1 == std::string::npos || sp2 == std::string::npos) return;
+    if (sp1 == std::string::npos || sp2 == std::string::npos) return false;
     const std::string method = line.substr(0, sp1);
     const std::string target = line.substr(sp1 + 1, sp2 - sp1 - 1);
     const std::size_t qpos = target.find('?');
@@ -1120,7 +1188,7 @@ void handle_http_client(SbSocket c) {
         const std::string port = std::to_string(g_http_port.load());
         if (host != "127.0.0.1:" + port && host != "localhost:" + port) {
             send_http_resp(c, 403, "Forbidden", "text/plain", "Forbidden");
-            return;
+            return false;
         }
     }
     const bool has_cookie = cookie_has_token(header_value(headers, "cookie"), g_http_token);
@@ -1130,7 +1198,7 @@ void handle_http_client(SbSocket c) {
             send_http_resp(c, 303, "See Other", "text/plain", "",
                            "Set-Cookie: sbt=" + g_http_token + "; Path=/; HttpOnly; SameSite=Strict\r\n"
                            "Location: /\r\n");
-            return;
+            return false;
         }
         if (!has_cookie) {
             send_http_resp(c, 403, "Forbidden", "text/html; charset=utf-8",
@@ -1138,7 +1206,7 @@ void handle_http_client(SbSocket c) {
                            "<p style=\"font:16px system-ui;margin:40px\">Open the editor from the game: "
                            "the Sandbox button on the main menu, then <b>Visual Editor</b>.<br>"
                            "Abre el editor desde el juego: el botón del Sandbox en el menú principal y luego <b>Editor visual</b>.</p>");
-            return;
+            return false;
         }
         /* The page speaks the game's language: it reads <html lang>, set here from the game's locale. */
         std::string page = kSandboxEditorHtml;
@@ -1148,13 +1216,14 @@ void handle_http_client(SbSocket c) {
         if (lang.size() != 2 || !std::isalpha((unsigned char)lang[0]) || !std::isalpha((unsigned char)lang[1])) lang = "en";
         const std::string from = "<html lang=\"es\">";
         if (const std::size_t at = page.find(from); at != std::string::npos)
-            page.replace(at, from.size(), "<html lang=\"" + lang + "\">");
+            page.replace(at, from.size(), "<html lang=\"" + lang + "\" data-game=\"" +
+                                              json_escape(sym().version ? sym().version : "") + "\">");
         send_http_resp(c, 200, "OK", "text/html; charset=utf-8", page);
-        return;
+        return false;
     }
     if (path.compare(0, 5, "/api/") == 0 && !has_cookie) {
         send_http_resp(c, 403, "Forbidden", "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"forbidden\"}");
-        return;
+        return false;
     }
     if (method == "GET" && (path == "/favicon.png" || path == "/favicon.ico")) {
         int sz = 0;
@@ -1162,10 +1231,10 @@ void handle_http_client(SbSocket c) {
             std::string img(static_cast<const char *>(raw), (std::size_t)sz);
             SDL_free(raw);
             send_http_resp(c, 200, "OK", "image/png", img);
-            return;
+            return false;
         }
         send_http_resp(c, 404, "Not Found", "text/plain", "No icon");
-        return;
+        return false;
     }
     if (method == "GET" && path == "/api/music.ogg") {
         std::string audio;
@@ -1183,7 +1252,7 @@ void handle_http_client(SbSocket c) {
         }
         if (audio.empty()) {
             send_http_resp(c, 404, "Not Found", "text/plain", "No music");
-            return;
+            return false;
         }
         std::size_t r_start = 0, r_end = audio.size() - 1;
         bool is_range = false;
@@ -1227,7 +1296,15 @@ void handle_http_client(SbSocket c) {
             if (n <= 0) break;
             off += (std::size_t)n;
         }
-        return;
+        return false;
+    }
+    if (method == "GET" && path.compare(0, 9, "/api/art/") == 0) {
+        {
+            std::lock_guard<std::mutex> lk(g_art_mu);
+            g_art_queue.push_back({c, path.substr(9)});
+        }
+        g_art_cv.notify_one();
+        return true;
     }
     if (method == "GET" && path == "/api/status") {
         const pvz2_config_t *cfg = pvz2_config();
@@ -1254,24 +1331,25 @@ void handle_http_client(SbSocket c) {
         }
         js << "]}";
         send_http_resp(c, 200, "OK", "application/json; charset=utf-8", js.str());
-        return;
+        return false;
     }
     if (method == "POST" && path == "/api/play") {
         if (!can_request_level()) {
             send_http_resp(c, 200, "OK", "application/json; charset=utf-8",
                            "{\"ok\":false,\"error\":\"Abre el mapa de mundos en PvZ2 primero\"}");
-            return;
+            return false;
         }
         std::string err;
         std::vector<std::uint8_t> rton = sandbox_json_to_rton(body, &err);
         if (rton.empty() || body.find("LevelDefinition") == std::string::npos) {
             send_http_resp(c, 200, "OK", "application/json; charset=utf-8",
                            "{\"ok\":false,\"error\":\"JSON no válido: " + json_escape(err) + "\"}");
-            return;
+            return false;
         }
         const std::size_t nbytes = rton.size();
         const std::string lvl_name = extract_json_level_name(body);
         g_mold.store(mold_tiles_of(body));
+        remember_sod(body);
         {
             std::lock_guard<std::mutex> lk(g_mu);
             remember_dialogue(rton);
@@ -1284,7 +1362,7 @@ void handle_http_client(SbSocket c) {
         pvz2_log("[sandbox] web studio queued level (%zu RTON bytes)", nbytes);
         send_http_resp(c, 200, "OK", "application/json; charset=utf-8",
                        "{\"ok\":true,\"rtonBytes\":" + std::to_string(nbytes) + "}");
-        return;
+        return false;
     }
     if (method == "POST" && path == "/api/save") {
         const std::string fn = sanitize_level_filename(get_param("name"));
@@ -1293,14 +1371,14 @@ void handle_http_client(SbSocket c) {
         if (!f) {
             send_http_resp(c, 500, "Error", "application/json; charset=utf-8",
                            "{\"ok\":false,\"error\":\"No se pudo escribir el archivo\"}");
-            return;
+            return false;
         }
         f.write(body.data(), (std::streamsize)body.size());
         f.close();
         pvz2_log("[sandbox] saved %s (%zu bytes)", dst.string().c_str(), body.size());
         send_http_resp(c, 200, "OK", "application/json; charset=utf-8",
                        "{\"ok\":true,\"filename\":\"" + json_escape(fn) + "\"}");
-        return;
+        return false;
     }
     if (method == "GET" && path == "/api/load") {
         const std::string fn = sanitize_level_filename(get_param("name"));
@@ -1308,14 +1386,15 @@ void handle_http_client(SbSocket c) {
         std::ifstream f(src, std::ios::binary);
         if (!f) {
             send_http_resp(c, 404, "Not Found", "application/json; charset=utf-8", "{\"error\":\"not found\"}");
-            return;
+            return false;
         }
         std::ostringstream ss;
         ss << f.rdbuf();
         send_http_resp(c, 200, "OK", "application/json; charset=utf-8", ss.str());
-        return;
+        return false;
     }
     send_http_resp(c, 404, "Not Found", "text/plain", "Not Found");
+    return false;
 }
 
 int ensure_editor_server() {
@@ -1355,6 +1434,11 @@ int ensure_editor_server() {
     g_http_listen = sock;
     g_http_stop.store(false);
     g_http_port.store(port);
+    {
+        std::lock_guard<std::mutex> art(g_art_mu);
+        g_art_stop = false;
+    }
+    g_art_thread = std::thread(art_worker);
     g_http_thread = std::thread([sock]() {
         while (!g_http_stop.load()) {
             sockaddr_in cli{};
@@ -1371,8 +1455,7 @@ int ensure_editor_server() {
             timeval tv{3, 0};
             setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 #endif
-            handle_http_client(c);
-            sb_close_sock(c);
+            if (!handle_http_client(c)) sb_close_sock(c);
         }
     });
     pvz2_log("[sandbox] visual studio server listening on http://127.0.0.1:%d/", port);
@@ -1392,6 +1475,12 @@ void stop_editor_server() {
     sb_close_sock(g_http_listen);
     g_http_listen = kBadSock;
     if (g_http_thread.joinable()) g_http_thread.join();
+    {
+        std::lock_guard<std::mutex> art(g_art_mu);
+        g_art_stop = true;
+    }
+    g_art_cv.notify_one();
+    if (g_art_thread.joinable()) g_art_thread.join();
     g_http_port.store(0);
 }
 
@@ -2201,7 +2290,96 @@ bool sandbox_dialogue_line(const std::string &key, std::string &text) {
     return true;
 }
 
+/* The turf that is rolled out when a level starts, as in the tutorial. The level's intro takes the camera to the
+ * zombies (and the seed chooser) and back: the rolls start when it is back, which leaves them the two seconds they
+ * need before the player can plant. Only a level's intro starts them, so a board that is resumed has its turf.
+ * Everything here runs on the game's thread. */
+enum class Sod { Laid, Waiting, Start, Rolling };
+Sod g_sod = Sod::Laid;
+bool g_sod_intro = false, g_sod_away = false, g_sod_home_known = false;
+float g_sod_home = 0;    /* the camera's place when the intro began */
+float g_sod_elapsed = 0; /* seconds since the rolls started, by the level's own clock (pauses, fast forward) */
+float g_sod_started = 0;
+
+void watch_sod() {
+    const bool intro = pvz2_game_board_in_intro() != 0;
+    if (intro && !g_sod_intro) {
+        g_sod = Sod::Waiting;
+        g_sod_away = g_sod_home_known = false;
+    } else if (!intro && g_sod == Sod::Waiting) {
+        g_sod = Sod::Start;
+    }
+    g_sod_intro = intro;
+}
+
+int sod_reach(float camera) {
+    constexpr int kAll = 100000;
+    watch_sod();
+    if (g_sod == Sod::Waiting) {
+        if (!g_sod_home_known) {
+            g_sod_home_known = true;
+            g_sod_home = camera;
+        }
+        if (camera < g_sod_home - 60.f) g_sod_away = true;
+        else if (g_sod_away && camera > g_sod_home - 12.f) g_sod = Sod::Start;
+    }
+    if (g_sod == Sod::Laid) return kAll;
+    if (g_sod != Sod::Rolling) return 0;
+    /* The animation has 24 frames a second and the roll moves 23.3 of its units (0.64 pixels) in each. It is gone in
+     * frame 48, a little before the lawn's end; the last of the turf comes from under it as it vanishes. */
+    const float frame = g_sod_elapsed * 24.f;
+    return (int)(frame < 44.f ? 13.f + 14.9f * frame : 668.6f + 33.f * (frame - 44.f));
+}
+
+void tick_sod(pvz2_elf_image_t *img, GuestRuntime *rt) {
+    const auto &p = sym().patch;
+    const int rows = pvz2_sandbox_sod_roll_rows();
+    watch_sod();
+    if (rows == 0 || p.sod_roll_new_fn == 0) {
+        g_sod = Sod::Laid;
+        return;
+    }
+    const std::uint32_t clock = rd32(img, img->so_base + p.game_time_ptr), at = rd32(img, clock + 0x24u);
+    float now = 0;
+    std::memcpy(&now, &at, 4);
+    if (g_sod == Sod::Rolling) {
+        g_sod_elapsed = now - g_sod_started;
+        if (!(g_sod_elapsed >= 0.f && g_sod_elapsed < 2.f)) g_sod = Sod::Laid;
+    }
+    if (g_sod != Sod::Start) return;
+    g_sod = Sod::Laid;
+    const std::uint32_t app = rd32(img, rd32(img, img->so_base + p.turf_app_got));
+    const std::uint32_t board = app != 0 ? rd32(img, app + sym().global.lawn_app_board) : 0;
+    const std::uint32_t ref = img->so_base + p.sod_roll_ref;
+    const std::uint32_t anim = runtime::call_guest_quiet_args(img, rt, p.sod_roll_anim_fn, &ref, 1);
+    static std::uint32_t s_label = 0, s_place = 0;
+    if (s_label == 0) s_label = guest_std_string(img, rt, "animation");
+    if (s_place == 0) s_place = rt->heap.alloc(12);
+    if (clock == 0 || board == 0 || anim == 0 || s_label == 0 || s_place == 0) {
+        pvz2_log("[sandbox] no turf rolls (board 0x%08x, animation 0x%08x)", board, anim);
+        return;
+    }
+    const std::uint32_t kind = runtime::call_guest_quiet_args(img, rt, p.sod_roll_class_fn, nullptr, 0);
+    for (int row = 0; row < 5; ++row) {
+        if (((rows >> row) & 1) == 0) continue;
+        const std::uint32_t make[2] = {board, kind};
+        const std::uint32_t roll = runtime::call_guest_quiet_args(img, rt, p.sod_roll_new_fn, make, 2);
+        if (roll == 0) continue;
+        /* Tiles are 64 x 76 from (200, 160); the tutorial puts its rolls 14 to the left of the row and 108 above. */
+        const float place[3] = {200.f - 14.f, 160.f + 76.f * (float)row - 108.f, 0.f};
+        std::memcpy(img->mem + s_place, place, sizeof place);
+        const std::uint32_t put[3] = {roll, s_place, 0xffffffffu}, use[3] = {roll, anim, 0}, play[3] = {roll, s_label, 0};
+        runtime::call_guest_quiet_args(img, rt, p.sod_roll_place_fn, put, 3);
+        runtime::call_guest_quiet_args(img, rt, p.sod_roll_use_fn, use, 3);
+        runtime::call_guest_quiet_args(img, rt, p.sod_roll_play_fn, play, 3);
+    }
+    g_sod = Sod::Rolling;
+    g_sod_started = now;
+    g_sod_elapsed = 0;
+}
+
 void sandbox_tick(pvz2_elf_image_t *img, GuestRuntime *rt) {
+    tick_sod(img, rt);
     const bool map = pvz2_game_on_world_map() && !pvz2_game_is_in_level();
     const auto now = std::chrono::steady_clock::now();
     if (g_active.load(std::memory_order_acquire)) {
@@ -2306,6 +2484,20 @@ extern "C" int pvz2_sandbox_mold_at(int column, int row) {
     if (column < 0 || column > 8 || row < 0 || row > 4) return 0;
     return (mask >> (column * 5 + row)) & 1 ? 1 : 0;
 }
+
+extern "C" int pvz2_sandbox_sod_rows(void) {
+    return pvz2_sandbox_active() ? pvz2native::g_sod_rows.load() : -1;
+}
+
+extern "C" int pvz2_sandbox_sod_zombie_rows(void) {
+    return pvz2_sandbox_active() ? pvz2native::g_sod_zombie_rows.load() : 0;
+}
+
+extern "C" int pvz2_sandbox_sod_roll_rows(void) {
+    return pvz2_sandbox_active() ? pvz2native::g_sod_roll_rows.load() : 0;
+}
+
+extern "C" int pvz2_sandbox_sod_reach(float camera) { return pvz2native::sod_reach(camera); }
 
 extern "C" void pvz2_sandbox_ui_open(void) {
     pvz2native::g_ui_status.clear();
