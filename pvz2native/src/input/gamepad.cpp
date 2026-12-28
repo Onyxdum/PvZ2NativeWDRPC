@@ -71,13 +71,12 @@ static const float kDpadRepeatAccelSec = 0.010f;
 static const float kChooserSettleSec = 0.3f;
 /* Level objectives / info dialogs: the "Continue" button, at the centre and this fraction of the height. */
 static const float kDialogContinueY = 0.7935f;
-/* Pause menu ("Game paused": objective box, music/effects sliders, three buttons along the bottom), measured
- * at 1920x1080. It is centred, in units of the screen height: x of each button from the centre, and its size. */
+/* Pause menu ("Game paused": objective box, music/effects sliders, a row of buttons along the bottom), measured
+ * at 1920x1080, in fractions of the screen height. The buttons are save & quit, retry and resume; the endless
+ * zones have no retry. Where each one is across the screen is read from the frame. */
 static const float kPauseButtonY = 0.8824f;
-static const float kPauseButtonDx[3] = {-0.3231f, 0.0278f, 0.3509f}; /* save & quit, retry, resume */
-static const float kPauseButtonW[3] = {0.304f, 0.244f, 0.244f};
 static const float kPauseButtonH = 0.075f;
-/* 4.5.2's pause menu has no objective box: a plain brown panel (0.42..0.70 of the height) with the same three
+/* 4.5.2's pause menu has no objective box: a plain brown panel (0.42..0.70 of the height) with the same
  * buttons, higher up. */
 static const float kPauseButtonY452 = 0.752f;
 /* The music and effects sliders: their rows (fractions of the height) in each layout, the track from the centre
@@ -189,7 +188,7 @@ private:
     void pause_move(DpadDir dir);
     /* The game's own windows outside levels (travel log, settings, "use upgrade?"...): see probe_modal. */
     struct ModalTarget {
-        int kind;         /* 0 purple button, 1 red close X, 2 slider */
+        int kind;         /* 0 purple button, 1 red close X, 2 slider, 3 orange "Cancel" */
         float x0, y0, x1, y1; /* box, fractions of the width / height */
         float knob;       /* sliders: the knob's x (fraction of the width) */
     };
@@ -205,6 +204,7 @@ private:
     std::vector<unsigned char> modal_buf_;
     void probe_modal(SDL_Window *window);
     bool modal_active() const;
+    const ModalTarget *modal_back() const;
     void modal_move(DpadDir dir);
     int handle_modal_button(SDL_GameControllerButton button, bool down);
     void pause_slider_step(int slider, int dir);
@@ -212,6 +212,7 @@ private:
     void zen_move(DpadDir dir);
     int handle_zen_button(SDL_GameControllerButton button, bool down);
     void pause_button_center(int i, float *nx, float *ny) const;
+    int pause_resume() const { return std::max(0, pause_btn_n_ - 1); } /* the button that goes on playing */
     bool map_active() const;
     std::string bound_action(SDL_GameControllerButton button) const;
     void lawn_action(const std::string &action);
@@ -364,15 +365,16 @@ private:
     int chooser_cand_n_ = 0, chooser_miss_ = 0;
     bool dialog_up_ = false;
     /* The pause menu is on screen (read from the frame too: the board's own pause flag is not always seen).
-     * The lawn overlay hides and the D-pad walks its three buttons: 0 save & quit, 1 retry, 2 resume. */
+     * The lawn overlay hides and the D-pad walks its buttons, left to right; the last one is always resume. */
     bool pause_up_ = false;
     bool pause_was_active_ = false;
-    int pause_focus_ = 2;
+    int pause_focus_ = 0;
     int pause_layout_ = 0; /* 0: 6.6.1's menu (objective box), 1: 4.5.2's (brown panel only) */
     int pause_row_ = 2;    /* 0: music slider, 1: effects slider, 2: the buttons */
-    /* The three buttons as found on screen (centre x as a fraction of the width, width in heights): their size
-     * and place change between screens ("Save and quit" in a level, "Exit to map" in the seed chooser...). */
-    bool pause_btns_found_ = false;
+    /* The buttons as found on screen (centre x as a fraction of the width, width in heights): their number, size
+     * and place change between screens ("Save and quit" in a level, "Exit to map" in the seed chooser, no retry
+     * in the endless zones...). Two or three while pause_up_. */
+    int pause_btn_n_ = 0;
     float pause_btn_cx_[3] = {}, pause_btn_w_[3] = {};
     float pause_knob_x_[2] = {-1.0f, -1.0f}; /* the sliders' knobs (fractions of the width), -1 = unknown */
     int zen_row_ = 0, zen_col_ = 0;
@@ -1373,7 +1375,7 @@ int GamepadModule::handle_controller_button(const SDL_Event *e) {
             queue_tap(0.0f, nx, ny);
             rumble_now(0.15f, 0.15f, 50);
         } else if (button == SDL_CONTROLLER_BUTTON_B || button == SDL_CONTROLLER_BUTTON_START) {
-            pause_button_center(2, &nx, &ny); /* resume */
+            pause_button_center(pause_resume(), &nx, &ny);
             queue_tap(0.0f, nx, ny);
             rumble_now(0.10f, 0.15f, 50);
         }
@@ -1760,7 +1762,7 @@ void GamepadModule::tick(float dt_sec) {
     if (pause_menu_active()) {
         if (!pause_was_active_) {
             pause_was_active_ = true;
-            pause_focus_ = 2; /* resume */
+            pause_focus_ = pause_resume();
             pause_row_ = 2;
             dpad_held_ = DpadDir::None;
             stick_dir_ = DpadDir::None;
@@ -1921,7 +1923,7 @@ bool GamepadModule::dialog_active() const {
            (pvz2_game_in_level_intro() || pvz2_game_board_playable());
 }
 
-/* The pause menu over a level or the chooser: the lawn overlay hides, the D-pad / left stick walks the three
+/* The pause menu over a level or the chooser: the lawn overlay hides, the D-pad / left stick walks its
  * buttons, A presses the framed one, B and Start resume. */
 bool GamepadModule::pause_menu_active() const {
     return grid_enabled_ && controller_mode_ && controller_ready() && !overlay_open() && pause_up_ && !modal_up_ &&
@@ -1929,8 +1931,7 @@ bool GamepadModule::pause_menu_active() const {
 }
 
 void GamepadModule::pause_button_center(int i, float *nx, float *ny) const {
-    i = std::max(0, std::min(2, i));
-    *nx = pause_btns_found_ ? pause_btn_cx_[i] : 0.5f + kPauseButtonDx[i] / aspect();
+    *nx = pause_btn_cx_[std::max(0, std::min(pause_resume(), i))];
     *ny = pause_layout_ == 1 ? kPauseButtonY452 : kPauseButtonY;
 }
 
@@ -1948,13 +1949,13 @@ void GamepadModule::pause_move(DpadDir dir) {
     }
     const int before = pause_focus_;
     if (dir == DpadDir::Left) pause_focus_ = std::max(0, pause_focus_ - 1);
-    else if (dir == DpadDir::Right) pause_focus_ = std::min(2, pause_focus_ + 1);
+    else if (dir == DpadDir::Right) pause_focus_ = std::min(pause_resume(), pause_focus_ + 1);
     if (pause_focus_ != before) rumble_now(0.0f, 0.10f, 25);
 }
 
 /* World map: the controller presses its fixed buttons (the cursor still moves with the left stick). */
 /* The "are you sure?" windows over the pause menu (quit, restart) share one look: a flat brown panel
- * (171,112,66) with purple buttons. In a level or the seed chooser the frame is read every 150 ms; if enough
+ * (171,112,66) with a purple button and, beside it, an orange one that cancels. In a level or the seed chooser the frame is read every 150 ms; if enough
  * of a grid over the middle is that brown, the buttons (and any X or slider) are found as blobs on a coarse
  * grid, and the D-pad walks them, A presses. Windows outside levels are left to the free cursor. */
 bool GamepadModule::modal_active() const {
@@ -2022,7 +2023,9 @@ void GamepadModule::probe_modal(SDL_Window *window) {
             if (brown(px(static_cast<int>((0.25f + 0.0625f * gx) * dw), static_cast<int>((0.20f + 0.1625f * gy) * dh))))
                 ++panel;
     const bool was = modal_up_;
-    /* Blobs on a coarse grid: purple (buttons), red (the round close X), green (slider fills). */
+    /* Blobs on a coarse grid: purple (buttons), red (the round close X), green (slider fills), orange (cancel).
+     * Buttons get darker towards the bottom, down to about half: the whole of them has to count, or what is left
+     * is too low to pass for a button. Orange is told from the brown panel by its proportions. */
     const int step = std::max(4, dh / 180);
     const int gw = dw / step, gh = dh / step;
     std::vector<signed char> cls(static_cast<size_t>(gw) * gh, -1);
@@ -2030,9 +2033,10 @@ void GamepadModule::probe_modal(SDL_Window *window) {
         for (int x = 0; x < gw; ++x) {
             const unsigned char *q = px(x * step + step / 2, y * step + step / 2);
             signed char c = -1;
-            if (q[2] > q[0] + 60 && q[2] > q[1] + 60 && q[2] > 150) c = 0;
+            if (q[2] > q[0] + 25 && q[2] > q[1] + 45 && q[2] > 90) c = 0;
             else if (q[0] > 150 && q[1] < 50 && q[2] < 50) c = 1;
             else if (q[1] > 140 && q[1] > q[0] + 50 && q[1] > q[2] + 50) c = 2;
+            else if (q[0] > 80 && q[1] * 100 > q[0] * 40 && q[1] * 100 < q[0] * 60 && q[2] * 100 < q[0] * 34) c = 3;
             cls[static_cast<size_t>(y) * gw + x] = c;
         }
     struct Blob { int c, x0, y0, x1, y1; }; /* pixels, y from the top */
@@ -2095,7 +2099,7 @@ void GamepadModule::probe_modal(SDL_Window *window) {
         const float bw = static_cast<float>(b.x1 - b.x0) / dh, bh = static_cast<float>(b.y1 - b.y0) / dh;
         ModalTarget t{b.c, static_cast<float>(b.x0) / dw, static_cast<float>(b.y0) / dh, static_cast<float>(b.x1) / dw,
                       static_cast<float>(b.y1) / dh, 0.0f};
-        if (b.c == 0) {
+        if (b.c == 0 || b.c == 3) {
             if (bw < 0.08f || bh < 0.035f || bh > 0.20f) continue; /* buttons only, not purple art */
         } else if (b.c == 1) {
             if (bw < 0.03f || bw > 0.12f || bh < 0.03f || bh > 0.12f || bw / bh < 0.6f || bw / bh > 1.6f) continue;
@@ -2132,6 +2136,15 @@ void GamepadModule::probe_modal(SDL_Window *window) {
                                    [](const ModalTarget &t) { return (t.y0 + t.y1) * 0.5f > 0.71f; }),
                     found.end());
     }
+    /* An orange button is one only beside a purple one: the pause menu's sunflower has that colour too. */
+    found.erase(std::remove_if(found.begin(), found.end(),
+                               [purple = found](const ModalTarget &t) {
+                                   if (t.kind != 3) return false;
+                                   for (const ModalTarget &o : purple)
+                                       if (o.kind == 0 && std::fabs((o.y0 + o.y1) - (t.y0 + t.y1)) < 0.04f) return false;
+                                   return true;
+                               }),
+                found.end());
     bool has_button = false;
     for (const ModalTarget &t : found)
         if (t.kind == 0) has_button = true;
@@ -2206,6 +2219,17 @@ void GamepadModule::modal_move(DpadDir dir) {
     rumble_now(0.0f, 0.08f, 20);
 }
 
+/* What B presses: the close X (the topmost one if there are several), else the orange "Cancel". */
+const GamepadModule::ModalTarget *GamepadModule::modal_back() const {
+    const ModalTarget *x = nullptr;
+    for (const ModalTarget &t : modal_targets_)
+        if (t.kind == 1 && (!x || t.y0 < x->y0)) x = &t;
+    if (x) return x;
+    for (const ModalTarget &t : modal_targets_)
+        if (t.kind == 3) return &t;
+    return nullptr;
+}
+
 int GamepadModule::handle_modal_button(SDL_GameControllerButton button, bool down) {
     const DpadDir d = dpad_from_button(static_cast<Uint8>(button));
     if (d != DpadDir::None) {
@@ -2225,11 +2249,7 @@ int GamepadModule::handle_modal_button(SDL_GameControllerButton button, bool dow
     }
     if (button == SDL_CONTROLLER_BUTTON_B) {
         if (down) {
-            /* The close X: the topmost one if there are several. */
-            const ModalTarget *x = nullptr;
-            for (const ModalTarget &t : modal_targets_)
-                if (t.kind == 1 && (!x || t.y0 < x->y0)) x = &t;
-            if (x) {
+            if (const ModalTarget *x = modal_back()) {
                 queue_tap(0.0f, 0.5f * (x->x0 + x->x1), 0.5f * (x->y0 + x->y1));
                 rumble_now(0.10f, 0.15f, 50);
             }
@@ -2554,15 +2574,13 @@ void GamepadModule::probe_screen(SDL_Window *window) {
             }
         }
         const bool up661 = box >= 7 && panel >= 3, up452 = !up661 && plain >= 7;
-        const bool up = up661 || up452;
-        if (up != pause_up_ && pvz2_config()->verbose)
-            pvz2_log("[gamepad] pause menu %s (box %d/8, panel %d/4, plain %d/8)", up ? "shown" : "gone", box, panel,
-                     plain);
-        pause_up_ = up;
-        if (up) pause_layout_ = up452 ? 1 : 0;
-        if (up) pause_seen_ms_ = SDL_GetTicks();
-        pause_btns_found_ = false;
-        if (up) {
+        const bool was_up = pause_up_;
+        const int was_n = pause_btn_n_;
+        pause_up_ = up661 || up452;
+        pause_btn_n_ = 0;
+        if (pause_up_) {
+            pause_layout_ = up452 ? 1 : 0;
+            pause_seen_ms_ = SDL_GetTicks();
             /* The buttons: a row just above their text, where each is one stretch that is neither the brown
              * panel nor the dark gaps between them. */
             const float by = (pause_layout_ == 1 ? kPauseButtonY452 : kPauseButtonY) - 0.028f;
@@ -2590,16 +2608,30 @@ void GamepadModule::probe_screen(SDL_Window *window) {
                     start = -1;
                 }
             }
-            if (found == 3) {
-                for (int k = 0; k < 3; ++k) {
+            /* Two buttons alone could be those of an "are you sure?" window (brown too), so the menu's two
+             * sliders have to be there as well: neither track lets the panel show anywhere along it. */
+            auto slider_there = [&](int k) {
+                const float sy = (pause_layout_ == 1 ? kSliderY452 : kSliderY661)[k];
+                for (int i = 0; i <= 8; ++i) {
+                    unsigned char px[4] = {};
+                    read_at(kSliderLeft + 0.015f + (kSliderRight - kSliderLeft - 0.030f) * i / 8, sy, px);
+                    if (std::abs(px[0] - 171) < 16 && std::abs(px[1] - 112) < 16 && std::abs(px[2] - 66) < 16)
+                        return false;
+                }
+                return true;
+            };
+            if (found == 3 || (found == 2 && slider_there(0) && slider_there(1))) {
+                for (int k = 0; k < found; ++k) {
                     pause_btn_cx_[k] = cx[k];
                     pause_btn_w_[k] = w[k];
                 }
-                pause_btns_found_ = true;
+                pause_btn_n_ = found;
+                /* Another number of buttons: the focus stays on resume if it was there. */
+                if (was_n > 0 && was_n != found)
+                    pause_focus_ = pause_focus_ >= was_n - 1 ? found - 1 : std::min(pause_focus_, found - 1);
             }
-            /* A pause menu always shows its three buttons there; anything else (an "are you sure?" window
-             * over it, which is brown too) is left to the game-window navigator. */
-            if (!pause_btns_found_) pause_up_ = false;
+            /* Anything else (an "are you sure?" window over the menu) is left to the game-window navigator. */
+            if (pause_btn_n_ == 0) pause_up_ = false;
             /* The sliders' knobs: just past where the green fill ends. */
             for (int k = 0; k < 2; ++k) {
                 const float sy = (pause_layout_ == 1 ? kSliderY452 : kSliderY661)[k];
@@ -2617,6 +2649,9 @@ void GamepadModule::probe_screen(SDL_Window *window) {
                                             : (sx0 + last + kKnobPastFill * dh) / dw;
             }
         }
+        if (pause_up_ != was_up && pvz2_config()->verbose)
+            pvz2_log("[gamepad] pause menu %s (box %d/8, panel %d/4, plain %d/8, buttons %d)",
+                     pause_up_ ? "shown" : "gone", box, panel, plain, pause_btn_n_);
     }
 
     chooser_coin_up_ = chooser_gem_up_ = false;
@@ -4055,7 +4090,7 @@ void GamepadModule::draw(SDL_Window *window) {
     const float asp = W / H;
 
     if (modal) {
-        /* A game window: the box on the focused button / slider, A on it, B on the close X. */
+        /* A game window: the box on the focused button / slider, A on it, B on the close X or "Cancel". */
         if (ensure_icon_texture() && !modal_targets_.empty()) {
             using namespace pvz2native::gamepad_icons;
             glEnable(GL_TEXTURE_2D);
@@ -4067,8 +4102,9 @@ void GamepadModule::draw(SDL_Window *window) {
                             pulse, H);
             if (f.kind == 2) draw_icon(DPAD_H, f.x1 * W + 0.060f * H, 0.5f * (f.y0 + f.y1) * H, icon_h * 0.9f);
             else draw_icon(A, f.x1 * W + pad, f.y0 * H - pad, icon_h * 0.8f);
-            for (const ModalTarget &t : modal_targets_)
-                if (t.kind == 1 && &t != &f) draw_icon(B, t.x1 * W, t.y1 * H, icon_h * 0.75f);
+            if (const ModalTarget *b = modal_back(); b && b != &f)
+                draw_icon(B, b->x1 * W + (b->kind == 3 ? pad : 0.0f), b->kind == 3 ? b->y0 * H - pad : b->y1 * H,
+                          icon_h * 0.75f);
             glDisable(GL_TEXTURE_2D);
         }
     } else if (zen) {
@@ -4121,8 +4157,8 @@ void GamepadModule::draw(SDL_Window *window) {
         /* Pause menu: PvZ2 gold corners on the framed button with A beside it, B on "resume". */
         float nx = 0.0f, ny = 0.0f;
         pause_button_center(pause_focus_, &nx, &ny);
-        auto btn_w = [&](int i) { return (pause_btns_found_ ? pause_btn_w_[i] : kPauseButtonW[i]) * H; };
-        const float bw = btn_w(pause_focus_), bh = kPauseButtonH * H;
+        const int resume = pause_resume();
+        const float bw = pause_btn_w_[pause_focus_] * H, bh = kPauseButtonH * H;
         if (ensure_icon_texture()) {
             using namespace pvz2native::gamepad_icons;
             glEnable(GL_TEXTURE_2D);
@@ -4139,10 +4175,10 @@ void GamepadModule::draw(SDL_Window *window) {
                 draw_corner_box(nx * W - bw * 0.5f - t, ny * H - bh * 0.5f - t, bw + 2 * t, bh + 2 * t, 0, pulse, H);
                 draw_icon(A, nx * W + bw * 0.5f, ny * H - bh * 0.5f, icon_h * 0.8f);
             }
-            if (pause_focus_ != 2 || pause_row_ < 2) {
+            if (pause_focus_ != resume || pause_row_ < 2) {
                 float rx = 0.0f, ry = 0.0f;
-                pause_button_center(2, &rx, &ry);
-                draw_icon(B, rx * W + btn_w(2) * 0.5f, ry * H - bh * 0.5f, icon_h * 0.8f);
+                pause_button_center(resume, &rx, &ry);
+                draw_icon(B, rx * W + pause_btn_w_[resume] * H * 0.5f, ry * H - bh * 0.5f, icon_h * 0.8f);
             }
             glDisable(GL_TEXTURE_2D);
         }
