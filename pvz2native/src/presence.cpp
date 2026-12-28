@@ -46,6 +46,7 @@
 
 #include <SDL.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -1766,6 +1767,16 @@ void worker() {
             }
             if (credits_open && ev_lower.rfind("state:gamestatemgr state=game_mainmenu", 0) == 0) {
                 continue;
+            }
+
+            /* The board's number goes after the level's name ("goldbloom3:1") and not every rule expects it:
+             * a level that no rule takes with its number is looked for by its name alone. */
+            if (ev.rfind("state:Board Level=", 0) == 0) {
+                const std::size_t colon = ev.rfind(':');
+                const auto taken = [&](const Rule &r) {
+                    return r.is_regex ? std::regex_search(ev, r.re) : ev_lower.find(r.needle) != std::string::npos;
+                };
+                if (colon > 18 && std::none_of(rules.begin(), rules.end(), taken)) ev.erase(colon);
             }
 
             for (const Rule &r : rules) {
