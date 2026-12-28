@@ -1616,14 +1616,7 @@ static int trigger_named_shortcut(const char *name) {
 }
 
 static void trigger_pause_shortcut(void) {
-    if (pvz2_game_is_paused()) {
-        hard_reset_touch_state();
-        pvz2_input_push_key(PVZ2_KEY_BACK, 1);
-        pvz2_input_push_key(PVZ2_KEY_BACK, 0);
-        mark_touch_activity();
-        return;
-    }
-
+    /* The same tap pauses and resumes: the game's pause menu takes no notice of the Back key. */
     if (trigger_named_shortcut("pause")) return;
 
     const float tw = (float)pvz2_touch_space_width();
