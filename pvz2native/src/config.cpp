@@ -1398,7 +1398,10 @@ void finish_defaults(const char *base_dir) {
         finish_path(g_config.so_path, sizeof(g_config.so_path), vdir.c_str(), vdir + kDefaultSoName);
         finish_path(g_config.obb_path, sizeof(g_config.obb_path), vdir.c_str(), def_obb);
         finish_path(g_config.save_dir, sizeof(g_config.save_dir), vdir.c_str(), def_save);
-        if (g_config.product_version_string[0] == '\0')
+        /* "4.5.2" may be just the built-in default (config.ini deleted, or a version folder copied by hand): 6.6.1
+         * would then ask for 4.5.2's lists and events. The folder says which version this is. */
+        const char *ver = g_config.product_version_string;
+        if ((ver[0] == '\0' || std::strcmp(ver, "4.5.2") == 0) && std::isdigit((unsigned char)pvz2_version_active()[0]))
             std::snprintf(g_config.product_version_string, sizeof(g_config.product_version_string), "%s",
                           pvz2_version_active());
     }
