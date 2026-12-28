@@ -12,6 +12,7 @@
 #include <io.h>
 #include <sys/stat.h>
 #else
+#include <signal.h>
 #include <unistd.h>
 #endif
 #include <pvz2native/gfx/frame_limiter.h>
@@ -1998,6 +1999,10 @@ static void paint_picker_background(void) {
 }
 
 int main(int argc, char **argv) {
+#ifndef _WIN32
+    /* The sign-in page or an invite closed half way (their local servers write to a browser) must not end the game. */
+    signal(SIGPIPE, SIG_IGN);
+#endif
     const char *pending_invite_uri = NULL;
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
