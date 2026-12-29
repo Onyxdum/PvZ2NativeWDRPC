@@ -335,6 +335,8 @@ const Setting kSettings[] = {
      "Vibrate for the game's own events too (plant attacks and explosions, plant food,\n"
      "world hazards, waves). 1 = on (default), 0 = only the controller's own actions.",
      "1", nullptr},
+    {"gamepad", "rumble_strength", nullptr, Kind::kInt, offsetof(pvz2_config_t, gamepad_rumble_strength), 0,
+     "How strong the vibration is, in percent (0..100). Default 100.", "100", nullptr},
     {"gamepad", "rumble_off", nullptr, Kind::kString, offsetof(pvz2_config_t, gamepad_rumble_off),
      sizeof(g_config.gamepad_rumble_off),
      "Plants or sounds that never vibrate, separated by commas: any part of the game's\n"
@@ -2341,6 +2343,15 @@ extern "C" int pvz2_config_update_gamepad_stick_param(int which, float value, in
         std::fclose(f);
     }
     return 1;
+}
+
+extern "C" int pvz2_config_update_gamepad_rumble(int which, int value, int persist) {
+    static const char *const kKeys[] = {"rumble", "rumble_game_sounds", "rumble_strength"};
+    if (which < 0 || which > 2) return 0;
+    if (which == 0) value = g_config.gamepad_rumble = value ? 1 : 0;
+    else if (which == 1) value = g_config.gamepad_rumble_game_sounds = value ? 1 : 0;
+    else value = g_config.gamepad_rumble_strength = value < 0 ? 0 : value > 100 ? 100 : value;
+    return persist ? save_ini_value("gamepad", kKeys[which], std::to_string(value).c_str()) : 1;
 }
 
 extern "C" int pvz2_config_apply_overlay_settings(int fullscreen, int width, int height,

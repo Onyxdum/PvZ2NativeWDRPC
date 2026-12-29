@@ -1601,7 +1601,7 @@ float g_list_drag_scroll0  = 0.f;
 static const float kListDragThreshold = 8.0f; /* px before a press becomes a drag */
 
 /* Slider drag: which GamepadBinds slider row is being scrubbed (-1 = none). */
-enum class SliderId : int { None = -1, StickSpeed = 0, StickDeadzone = 1 };
+enum class SliderId : int { None = -1, StickSpeed = 0, StickDeadzone = 1, RumbleStrength = 2 };
 int g_slider_drag = (int)SliderId::None;
 
 /* Shared currency options: symbol is what Info_SysGetUserCurrencySymbol returns.
@@ -1847,6 +1847,12 @@ static float stick_deadzone_from_t(float t) {
 	return kStickDeadzoneMin + clampf(t, 0.0f, 1.0f) * (kStickDeadzoneMax - kStickDeadzoneMin);
 }
 
+/* Rows of the controller screen above the remap buttons. */
+enum GamepadRow { kGpDevice = 0, kGpSpeed, kGpDeadzone, kGpRumble, kGpRumbleStrength, kGpRumbleGame, kGpFirstButton };
+
+/* Lets the player feel the vibration as it is now set. */
+static void rumble_sample(void) { pvz2_gamepad_rumble(0.6f, 0.6f, 220); }
+
 /* Track rect inside a list_item row (screen pixels). */
 static void slider_track_rect(float item_x, float item_y, float item_w, float item_h,
 							  float s, float &tx, float &ty, float &tw, float &th) {
@@ -1868,6 +1874,9 @@ static void apply_slider_t(int slider_id, float t, bool persist) {
 		pvz2_config_update_gamepad_stick_param(0, stick_speed_from_t(t), persist ? 1 : 0);
 	} else if (slider_id == (int)SliderId::StickDeadzone) {
 		pvz2_config_update_gamepad_stick_param(1, stick_deadzone_from_t(t), persist ? 1 : 0);
+	} else if (slider_id == (int)SliderId::RumbleStrength) {
+		pvz2_config_update_gamepad_rumble(2, (int)(t * 100.0f + 0.5f), persist ? 1 : 0);
+		return; /* read on every vibration */
 	}
 	pvz2_gamepad_reload();
 }
@@ -2149,6 +2158,22 @@ static void draw_toast(float win_w, float win_h) {
 	}
 }
 
+/* The controller screen's vibration rows: 0 = on/off, 1 = strength, 2 = for the game's events too. */
+static const char *rumble_row_text(int which, const char *locale) {
+	static const char *const kEn[] = {"Vibration", "Intensity", "Vibrate on game events"};
+	static const char *const kEs[] = {"Vibración", "Intensidad", "Vibrar con eventos del juego"};
+	static const char *const kFr[] = {"Vibrations", "Intensité", "Vibrer avec les actions du jeu"};
+	static const char *const kDe[] = {"Vibration", "Stärke", "Bei Spielereignissen vibrieren"};
+	static const char *const kPt[] = {"Vibração", "Intensidade", "Vibrar com eventos do jogo"};
+	static const char *const kIt[] = {"Vibrazione", "Intensità", "Vibra con gli eventi di gioco"};
+	if (strncmp(locale, "es", 2) == 0) return kEs[which];
+	if (strncmp(locale, "fr", 2) == 0) return kFr[which];
+	if (strncmp(locale, "de", 2) == 0) return kDe[which];
+	if (strncmp(locale, "pt", 2) == 0) return kPt[which];
+	if (strncmp(locale, "it", 2) == 0) return kIt[which];
+	return kEn[which];
+}
+
 /* The Settings row that opens the Sandbox panel. */
 static const char *sandbox_row_text(const char *locale) {
 	if (strncmp(locale, "es", 2) == 0) return "Modo Sandbox";
@@ -2320,6 +2345,14 @@ static std::vector<Item> build_items(Screen screen, const Strings *str) {
             dead.slider_id = (int)SliderId::StickDeadzone;
             dead.slider_t = stick_deadzone_to_t(cfg->gamepad_stick_deadzone);
             items.push_back(dead);
+            items.push_back({rumble_row_text(0, g_edit.locale), false, false, cfg->gamepad_rumble != 0, ""});
+            Item strength{};
+            strength.label = rumble_row_text(1, g_edit.locale);
+            strength.is_slider = true;
+            strength.slider_id = (int)SliderId::RumbleStrength;
+            strength.slider_t = clampf((float)cfg->gamepad_rumble_strength / 100.0f, 0.0f, 1.0f);
+            items.push_back(strength);
+            items.push_back({rumble_row_text(2, g_edit.locale), false, false, cfg->gamepad_rumble_game_sounds != 0, ""});
         }
         for (int i = 0; i < kGamepadRemapCount; ++i) {
             const char *btn = kGamepadRemapButtons[i];
@@ -4405,6 +4438,9 @@ static void handle_event(const SDL_Event *e) {
 		ritems.push_back({true, false,false,false,-1,0,0,0,0,nullptr,nullptr,nullptr}); /* device */
 		ritems.push_back({false,false,true,false,(int)SliderId::StickSpeed,0,0,0,0,nullptr,nullptr,nullptr});
 		ritems.push_back({false,false,true,false,(int)SliderId::StickDeadzone,0,0,0,0,nullptr,nullptr,nullptr});
+		ritems.push_back({false,false,false,pvz2_config()->gamepad_rumble!=0,-1,0,0,0,0,nullptr,nullptr,nullptr});
+		ritems.push_back({false,false,true,false,(int)SliderId::RumbleStrength,0,0,0,0,nullptr,nullptr,nullptr});
+		ritems.push_back({false,false,false,pvz2_config()->gamepad_rumble_game_sounds!=0,-1,0,0,0,0,nullptr,nullptr,nullptr});
 		for (int i = 0; i < kGamepadRemapCount; ++i)
 			ritems.push_back({false,true,false,false,-1,0,0,0,0,nullptr,nullptr,nullptr});
 	} else if (g_screen == Screen::GamepadDevicePick) {
@@ -4710,6 +4746,10 @@ static void handle_event(const SDL_Event *e) {
 				pvz2_config_update_gamepad_stick_param(0, cfg->gamepad_stick_speed, 1);
 			else if (g_slider_drag == (int)SliderId::StickDeadzone)
 				pvz2_config_update_gamepad_stick_param(1, cfg->gamepad_stick_deadzone, 1);
+			else if (g_slider_drag == (int)SliderId::RumbleStrength) {
+				pvz2_config_update_gamepad_rumble(2, cfg->gamepad_rumble_strength, 1);
+				rumble_sample();
+			}
 			play_sound(g_snd_slider);
 		}
 		g_scrollbar_dragging = false;
@@ -4933,8 +4973,7 @@ static void handle_event(const SDL_Event *e) {
 							g_pulse_start_ms = SDL_GetTicks();
 							begin_transition(Screen::BindEdit, true);
 				} else if (g_screen == Screen::GamepadBinds) {
-					/* 0=device, 1=speed, 2=deadzone, 3..=remap buttons */
-					const int bi = (int)i - 3;
+					const int bi = (int)i - kGpFirstButton;
 					if (bi >= 0 && bi < kGamepadRemapCount) {
 						SDL_strlcpy(g_edit_gamepad_btn, kGamepadRemapButtons[bi],
 						            sizeof(g_edit_gamepad_btn));
@@ -5029,6 +5068,14 @@ static void handle_event(const SDL_Event *e) {
 						SDL_strlcpy(g_edit.cur_symbol, kCurrencyOpts[i].sym,  sizeof(g_edit.cur_symbol));
 						SDL_strlcpy(g_edit.cur_code,   kCurrencyOpts[i].code, sizeof(g_edit.cur_code));
 						write_overlay_settings_to_ini();
+					}
+				} else if (g_screen == Screen::GamepadBinds) {
+					const pvz2_config_t *cfg = pvz2_config();
+					if (i == kGpRumble) {
+						pvz2_config_update_gamepad_rumble(0, !cfg->gamepad_rumble, 1);
+						rumble_sample();
+					} else if (i == kGpRumbleGame) {
+						pvz2_config_update_gamepad_rumble(1, !cfg->gamepad_rumble_game_sounds, 1);
 					}
 				} else if (g_screen == Screen::GamepadDevicePick) {
 					if (i == 0) {
@@ -5232,10 +5279,24 @@ int pad_button(int button) {
 				play_sound(g_snd_next);
 			}
 			return 1;
+		case SDL_CONTROLLER_BUTTON_DPAD_LEFT:
+		case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: {
+			/* A slider row: one step of 10 %. */
+			if (!g_pad_active || g_pad_focus < 0 || g_pad_focus >= n) return 0;
+			const Item it = build_items(g_screen, get_strings(g_edit.locale))[(size_t)g_pad_focus];
+			if (!it.is_slider) return 0;
+			pad_scroll_to_focus();
+			apply_slider_t(it.slider_id, it.slider_t + (button == SDL_CONTROLLER_BUTTON_DPAD_RIGHT ? 0.1f : -0.1f), true);
+			if (it.slider_id == (int)SliderId::RumbleStrength) rumble_sample();
+			play_sound(g_snd_slider);
+			return 1;
+		}
 		case SDL_CONTROLLER_BUTTON_A:
 			/* Until the D-pad is used, A keeps clicking wherever the stick put the cursor. */
 			if (!g_pad_active) return 0;
 			if (g_pad_focus >= 0 && g_pad_focus < n) {
+				/* A click in the middle of a slider row would move the slider: left / right do that. */
+				if (build_items(g_screen, get_strings(g_edit.locale))[(size_t)g_pad_focus].is_slider) return 1;
 				pad_scroll_to_focus();
 				float x, y, w, h;
 				pad_row_rect(g_pad_focus, x, y, w, h);

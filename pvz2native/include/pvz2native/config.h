@@ -195,6 +195,7 @@ typedef struct pvz2_config {
     int gamepad_manual_mowers; /* the player has the mower upgrade: the lawn selector reaches the mowers */
     int gamepad_rumble;              /* the controller vibrates at all (default on) */
     int gamepad_rumble_game_sounds;  /* ...also for game events: plants, explosions, world hazards (default on) */
+    int gamepad_rumble_strength;     /* percent of the full vibration, 0..100 (default 100) */
     char gamepad_rumble_off[512];    /* comma-separated plants / sound names that never vibrate */
 
     /* [gamepad_binds] -- button -> bind_* name (empty bind_name = NULL). */
@@ -275,6 +276,10 @@ int pvz2_effective_display(void);
 /* which: 0 = stick_speed, 1 = stick_deadzone.
  * persist!=0 writes [gamepad] to config.ini; 0 only updates live memory. */
 int pvz2_config_update_gamepad_stick_param(int which, float value, int persist);
+
+/* which: 0 = rumble, 1 = rumble_game_sounds (0/1), 2 = rumble_strength (0..100).
+ * persist as above. */
+int pvz2_config_update_gamepad_rumble(int which, int value, int persist);
 
 /* Reloads the runtime shortcut table from the current live config.
  * Must be called after pvz2_config_update_bind_key for changes to take effect

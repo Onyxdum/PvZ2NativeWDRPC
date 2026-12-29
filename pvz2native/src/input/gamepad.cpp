@@ -3736,6 +3736,10 @@ void GamepadModule::tick_rumble() {
     }
     if (ms == 0 || !controller_ready()) return;
     if (!pvz2_config()->gamepad_rumble) return; /* [gamepad] rumble = 0: never vibrate */
+    const float level = clamp01(static_cast<float>(pvz2_config()->gamepad_rumble_strength) / 100.0f);
+    if (level <= 0.0f) return;
+    low *= level;
+    high *= level;
     const Uint32 now = SDL_GetTicks();
     const float strength = std::max(low, high);
     /* A weaker buzz does not cut a stronger one short. */
