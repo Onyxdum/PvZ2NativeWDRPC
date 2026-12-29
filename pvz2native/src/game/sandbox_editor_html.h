@@ -1354,7 +1354,7 @@ const ART_PIECES = ["gravestone_egypt","gravestone_dark","goldtile","slider_up",
 const STANDS_UP = new Set(["gravestone_egypt","gravestone_dark","zombiepotion_speed","zombiepotion_toughness"]);   /* a plant hides these */
 const artPics = {};
 let artOn = false, artRedraw = 0, lastLawn = {stage: "", url: ""};
-function artUrl(name){ return "/api/art/" + name + "?v=" + encodeURIComponent(document.documentElement.dataset.game || ""); }
+function artUrl(name){ return "/api/art/" + name + "?v=2-" + encodeURIComponent(document.documentElement.dataset.game || ""); }
 /* The picture's address once it can be drawn at once, "" until then. */
 function art(name){
   if(!artOn) return "";

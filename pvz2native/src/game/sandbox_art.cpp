@@ -657,6 +657,17 @@ Image trim(const Image &im) {
     return out;
 }
 
+Image crop(const Image &im, int x, int y, int w, int h) {
+    if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > im.w || y + h > im.h) throw std::runtime_error("bad crop");
+    Image out;
+    out.w = w;
+    out.h = h;
+    out.px.resize((std::size_t)w * h * 4);
+    for (int r = 0; r < h; ++r)
+        std::memcpy(&out.px[(std::size_t)r * w * 4], &im.px[((std::size_t)(y + r) * im.w + x) * 4], (std::size_t)w * 4);
+    return out;
+}
+
 /* Paints `top` over an opaque picture with its corner at (x, y). */
 void paint_over(Image &im, const Image &top, int x, int y) {
     for (int r = std::max(0, -y); r < top.h && y + r < im.h; ++r)
@@ -667,56 +678,74 @@ void paint_over(Image &im, const Image &top, int x, int y) {
         }
 }
 
+/* The part of a background that holds the lawn and a little around it, in pixels of the 768 atlases. */
+constexpr int kAroundX = 234, kAroundY = 180, kAroundW = 778, kAroundH = 530;
+
 /* The turf of Modern Day (or of the front lawn, always whole) on its bare earth. ROW_05's corner is at (230, 197) of
- * the background and the picture's at (254, 200). The game does the same in the "sandbox.turf" hook of patches.cpp. */
+ * the background. The game does the same in the "sandbox.turf" hook of patches.cpp. */
 void lay_turf(Obb &o, Image &im, const std::string &id, unsigned rows, int size, int k) {
     const Cut &whole = cut_of(o, id + "_ROW_05", size);
+    const int left = 230 - kAroundX, above = 197 - kAroundY;
     for (int row = 0; row < 5; ++row) {
         if (((rows >> row) & 1u) == 0) continue;
         const int first = row;
         while (row < 4 && ((rows >> (row + 1)) & 1u) != 0) ++row;
         const int in = turf_edge_in(first, row);
         const int top = kTurfRowTop[first] * k, bottom = std::min(kTurfRowTop[row + 1] * k, whole.h);
-        paint_over(im, cut_out(o, whole, 0, top, whole.w, bottom - top), -24 * k, top - 3 * k);
+        paint_over(im, cut_out(o, whole, 0, top, whole.w, bottom - top), left * k, top + above * k);
         if (first > 0) {
             const TurfEdge &e = kTurfEdges[first & 1];
             const Cut &c = cut_of(o, e.image, size);
-            paint_over(im, cut_out(o, c, 0, 0, c.w, (e.top + in) * k), (e.x - 24) * k, top - (e.top + 3) * k);
+            paint_over(im, cut_out(o, c, 0, 0, c.w, (e.top + in) * k), (e.x + left) * k, top + (above - e.top) * k);
         }
         if (row < 4) {
             const TurfEdge &e = kTurfEdges[row & 1];
             const Cut &c = cut_of(o, e.image, size);
             const int from = (e.bottom - in) * k;
-            paint_over(im, cut_out(o, c, 0, from, c.w, c.h - from), (e.x - 24) * k, bottom - (in + 3) * k);
+            paint_over(im, cut_out(o, c, 0, from, c.w, c.h - from), (e.x + left) * k, bottom + (above - in) * k);
         }
     }
 }
 
-/* Every world draws its lawn at the same place of its background: tiles of 82 by 98 from (254, 200), in pixels
- * of the 768 atlases. */
+/* Just the tiles of a world's lawn: the page stretches the picture over its 9 by 5 grid. Every world draws them a
+ * little bigger or smaller, so each one has its own edges: left, top, right and bottom, from the corner of the part
+ * around the lawn and in pixels of the 1536 atlases. Both versions of the game have the same pictures. */
 Image draw_lawn(Obb &o, const std::string &stage, int size) {
-    static const char *const kStages[][2] = {
-        {"EgyptStage", "EGYPT"},       {"PirateStage", "PIRATE"},     {"WestStage", "OLDWEST"},
-        {"FutureStage", "FUTURE_TEMP"}, {"DarkStage", "DARK"},        {"BeachStage", "BEACH"},
-        {"IceageStage", "ICEAGE"},     {"LostCityStage", "LOSTCITY"}, {"EightiesStage", "EIGHTIES"},
-        {"DinoStage", "DINO"},         {"ModernStage", "MODERN"},     {"TutorialStage", "FRONTLAWN"},
-        {"JoustStage", "JOUST"},
+    static const struct {
+        const char *stage, *image;
+        int x0, y0, x1, y1;
+    } kStages[] = {
+        {"TutorialStage", "FRONTLAWN", 44, 43, 1519, 1006},
+        {"EgyptStage", "EGYPT", 45, 43, 1510, 1013},
+        {"PirateStage", "PIRATE", 43, 47, 1521, 1013},
+        {"WestStage", "OLDWEST", 45, 48, 1502, 1014},
+        {"FutureStage", "FUTURE_TEMP", 48, 42, 1518, 1006},
+        {"DarkStage", "DARK", 42, 43, 1520, 1013},
+        {"BeachStage", "BEACH", 52, 45, 1513, 1003},
+        {"IceageStage", "ICEAGE", 46, 50, 1508, 1000},
+        {"LostCityStage", "LOSTCITY", 48, 47, 1519, 1011},
+        {"EightiesStage", "EIGHTIES", 43, 40, 1526, 1007},
+        {"DinoStage", "DINO", 46, 45, 1519, 1012},
+        {"ModernStage", "MODERN", 44, 43, 1519, 1006},
+        {"JoustStage", "JOUST", 43, 45, 1518, 1004},
     };
     const int k = size == 0 ? 2 : 1;
+    unsigned rows = 31;
+    std::string name = stage;
     if (stage.size() == 16 && stage.compare(0, 11, "ModernRows_") == 0) {
-        unsigned rows = 0;
+        rows = 0;
         for (int row = 0; row < 5; ++row) rows |= (stage[11 + (std::size_t)row] == '1' ? 1u : 0u) << row;
-        Image im = cut_out(o, cut_of(o, "IMAGE_BACKGROUNDS_MODERN_TEXTURE", size), 254 * k, 200 * k, 738 * k, 490 * k);
-        lay_turf(o, im, "IMAGE_BACKGROUNDS_MODERN", rows, size, k);
-        return im;
+        name = "ModernStage";
     }
     for (const auto &s : kStages) {
-        if (stage != s[0]) continue;
-        const std::string id = std::string("IMAGE_BACKGROUNDS_") + s[1];
-        Image im = cut_out(o, cut_of(o, id + "_TEXTURE", size), 254 * k, 200 * k, 738 * k, 490 * k);
+        if (name != s.stage) continue;
+        const std::string id = std::string("IMAGE_BACKGROUNDS_") + s.image;
+        Image im = cut_out(o, cut_of(o, id + "_TEXTURE", size), kAroundX * k, kAroundY * k, kAroundW * k, kAroundH * k);
         /* These two are bare earth; the turf is a picture of its own. */
-        if (stage == "ModernStage" || stage == "TutorialStage") lay_turf(o, im, id, 31, size, k);
-        return im;
+        if (name == "ModernStage" || name == "TutorialStage") lay_turf(o, im, id, rows, size, k);
+        /* Bare earth begins a little further in than the turf, which covers its rim of stone. */
+        const int x0 = s.x0 + (rows != 31 ? 8 : 0), y0 = s.y0 + ((rows & 1) == 0 ? 8 : 0);
+        return crop(im, x0 * k / 2, y0 * k / 2, (s.x1 - x0) * k / 2, (s.y1 - y0) * k / 2);
     }
     throw std::runtime_error("unknown stage");
 }
