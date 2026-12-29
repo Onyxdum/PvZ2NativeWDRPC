@@ -14,6 +14,7 @@
 #include <pvz2native/gfx/etc1.h>
 #include <pvz2native/gfx/gl_requirements.h>
 #include <pvz2native/game/sandbox.h>
+#include <pvz2native/gfx/chooser_arrow.h>
 #include <pvz2native/gfx/cloud_icon.h>
 #include <pvz2native/gfx/feastivus_art.h>
 #include <pvz2native/gfx/joust_avatars.h>
@@ -1039,6 +1040,19 @@ void gl_glCompressedTexImage2D(GuestCall &c) {
             GLint bound = 0;
             glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
             pvz2native::joust_avatars::uploaded(atlas, false, (std::uint32_t)bound);
+            return;
+        }
+    }
+
+    /* Seed chooser atlas: decoded to RGB8 with its worn arrow drawn again (gfx/chooser_arrow.cpp). */
+    if (internalformat == 0x8D64 /* GL_ETC1_RGB8_OES */ && level == 0) {
+        const int dim = pvz2native::chooser_arrow::match_color(data, imageSize, width, height);
+        std::vector<std::uint8_t> chooser_rgb;
+        if (dim != 0 && etc1_decode((const std::uint8_t *)data, imageSize, width, height, chooser_rgb)) {
+            pvz2native::chooser_arrow::paint_atlas(chooser_rgb.data(), dim);
+            glTexImage2D(c.arg(0), level, 0x8051 /* GL_RGB8 */, width, height, 0, 0x1907 /* GL_RGB */,
+                         0x1401 /* GL_UNSIGNED_BYTE */, chooser_rgb.data());
+            report_gl_error(c, "glTexImage2D(seed chooser atlas ETC1->RGB8)");
             return;
         }
     }
