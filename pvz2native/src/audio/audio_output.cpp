@@ -20,6 +20,7 @@
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 namespace pvz2native {
@@ -129,6 +130,76 @@ void SDLCALL audio_callback(void * /*user*/, Uint8 *stream, int len) {
     if (produced) g_completion_cv.notify_one();
 }
 
+constexpr Uint16 kDeviceSamples = 1024;
+
+/* The silent sink: with no sound output to open (no speakers or headphones, or the driver refuses), this
+ * thread takes the game's buffers at the pace a device would. The game's audio engine only moves when its
+ * buffers are played, and entering a level waits for it: without a sink the game hung there. A pointer,
+ * so that exit() with the thread still running does not run into std::thread's destructor. */
+std::thread *g_null_thread = nullptr;
+std::atomic<bool> g_null_stop{false};
+constexpr auto kReopenEvery = std::chrono::seconds(5);
+
+SDL_AudioDeviceID open_device(int channels, int rate, int bits) {
+    SDL_AudioSpec want{};
+    want.freq = rate;
+    want.format = (bits == 8) ? AUDIO_U8 : AUDIO_S16SYS;
+    want.channels = (Uint8)channels;
+    /* Small enough to keep latency low, large enough that the per-callback cost
+     * stays negligible at the rates the game uses. */
+    want.samples = kDeviceSamples;
+    want.callback = audio_callback;
+
+    SDL_AudioSpec have{};
+    /* No format changes allowed: the game hands us PCM in exactly one layout,
+     * and letting SDL silently convert channels or width would misinterpret it. */
+    return SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
+}
+
+void null_sink(int channels, int rate, int bits) {
+    using clock = std::chrono::steady_clock;
+    std::vector<Uint8> block((std::size_t)kDeviceSamples * channels * (bits / 8));
+    const auto period = std::chrono::microseconds(1000000LL * kDeviceSamples / rate);
+    auto next = clock::now() + period;
+    auto reopen = clock::now() + kReopenEvery;
+    while (!g_null_stop.load()) {
+        std::this_thread::sleep_until(next);
+        next += period;
+        const auto now = clock::now();
+        if (now > next + period * 8) next = now + period; /* the PC slept: do not race to catch up */
+        bool playing;
+        {
+            std::lock_guard<std::mutex> lk(g_lock);
+            playing = g_playing;
+        }
+        if (playing) audio_callback(nullptr, block.data(), (int)block.size());
+        if (now < reopen || SDL_WasInit(SDL_INIT_AUDIO) == 0) continue;
+
+        /* An output may have been plugged in since. */
+        const SDL_AudioDeviceID dev = open_device(channels, rate, bits);
+        reopen = clock::now() + kReopenEvery;
+        if (dev == 0) continue;
+        {
+            std::lock_guard<std::mutex> lk(g_lock);
+            g_device = dev;
+            playing = g_playing;
+        }
+        SDL_PauseAudioDevice(dev, playing ? 0 : 1);
+        pvz2_log("[audio] a sound output is available now -- device open");
+        return;
+    }
+}
+
+/* Call with g_lock NOT held: the thread takes it. */
+void stop_null_sink() {
+    if (g_null_thread == nullptr) return;
+    g_null_stop.store(true);
+    g_null_thread->join();
+    delete g_null_thread;
+    g_null_thread = nullptr;
+    g_null_stop.store(false);
+}
+
 /* Closes the device with the lock NOT held -- SDL_CloseAudioDevice waits for
  * the callback to finish, and the callback takes g_lock. */
 void close_device_locked(SDL_AudioDeviceID dev) {
@@ -141,10 +212,14 @@ bool configure(int channels, int sample_rate_hz, int bits_per_sample) {
     SDL_AudioDeviceID old = 0;
     {
         std::lock_guard<std::mutex> lk(g_lock);
-        if (g_device != 0 && channels == g_channels && sample_rate_hz == g_rate &&
+        if ((g_device != 0 || g_null_thread != nullptr) && channels == g_channels && sample_rate_hz == g_rate &&
             bits_per_sample == g_bits) {
             return true; /* already open in exactly this format */
         }
+    }
+    stop_null_sink();
+    {
+        std::lock_guard<std::mutex> lk(g_lock);
         old = g_device;
         g_device = 0;
         g_queue.clear();
@@ -153,28 +228,14 @@ bool configure(int channels, int sample_rate_hz, int bits_per_sample) {
     }
     close_device_locked(old);
 
+    SDL_AudioDeviceID dev = 0;
     if (SDL_WasInit(SDL_INIT_AUDIO) == 0 && SDL_InitSubSystem(SDL_INIT_AUDIO) < 0) {
         pvz2_log("[audio] SDL_InitSubSystem(AUDIO) failed: %s", SDL_GetError());
-        return false;
-    }
-
-    SDL_AudioSpec want{};
-    want.freq = sample_rate_hz;
-    want.format = (bits_per_sample == 8) ? AUDIO_U8 : AUDIO_S16SYS;
-    want.channels = (Uint8)channels;
-    /* Small enough to keep latency low, large enough that the per-callback cost
-     * stays negligible at the rates the game uses. */
-    want.samples = 1024;
-    want.callback = audio_callback;
-
-    SDL_AudioSpec have{};
-    /* No format changes allowed: the game hands us PCM in exactly one layout,
-     * and letting SDL silently convert channels or width would misinterpret it. */
-    SDL_AudioDeviceID dev = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
-    if (dev == 0) {
-        pvz2_log("[audio] SDL_OpenAudioDevice(%d Hz, %d ch, %d bit) failed: %s",
-                 sample_rate_hz, channels, bits_per_sample, SDL_GetError());
-        return false;
+    } else {
+        dev = open_device(channels, sample_rate_hz, bits_per_sample);
+        if (dev == 0)
+            pvz2_log("[audio] SDL_OpenAudioDevice(%d Hz, %d ch, %d bit) failed: %s",
+                     sample_rate_hz, channels, bits_per_sample, SDL_GetError());
     }
 
     {
@@ -183,6 +244,11 @@ bool configure(int channels, int sample_rate_hz, int bits_per_sample) {
         g_channels = channels;
         g_rate = sample_rate_hz;
         g_bits = bits_per_sample;
+    }
+    if (dev == 0) {
+        g_null_thread = new std::thread(null_sink, channels, sample_rate_hz, bits_per_sample);
+        pvz2_log("[audio] no sound output -- the game goes on in silence");
+        return true;
     }
     SDL_PauseAudioDevice(dev, g_playing ? 0 : 1);
     pvz2_log("[audio] device open -- %d Hz, %d ch, %d bit", sample_rate_hz, channels,
@@ -203,7 +269,7 @@ void set_playing(bool playing) {
 bool enqueue(const void *pcm, std::size_t bytes) {
     if (pcm == nullptr || bytes == 0) return false;
     std::lock_guard<std::mutex> lk(g_lock);
-    if (g_device == 0 || g_queue.size() >= kMaxQueued) {
+    if ((g_device == 0 && g_null_thread == nullptr) || g_queue.size() >= kMaxQueued) {
         g_enqueue_fails.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
@@ -264,6 +330,7 @@ bool wait_for_completion() {
 }
 
 void shutdown() {
+    stop_null_sink();
     SDL_AudioDeviceID dev;
     {
         std::lock_guard<std::mutex> lk(g_lock);

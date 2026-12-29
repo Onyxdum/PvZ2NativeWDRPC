@@ -23,7 +23,8 @@ namespace audio {
  * nothing else -- see wait_for_completion(). */
 
 /* Opens or reconfigures the device for the format the game asked for. Safe to
- * call again with a different format. Returns false if SDL refuses it. */
+ * call again with a different format. With no output to open, a silent one takes its place
+ * (the game waits for its buffers to be played) and the real one is tried again now and then. */
 bool configure(int channels, int sample_rate_hz, int bits_per_sample);
 
 /* SL_PLAYSTATE_PLAYING vs STOPPED/PAUSED. */

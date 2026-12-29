@@ -2017,10 +2017,12 @@ int main(int argc, char **argv) {
         }
     }
 
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER) < 0) {
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER) < 0) {
         pvz2_log("[sdl] SDL_Init failed: %s", SDL_GetError());
         return 1;
     }
+    /* A system with no sound at all still plays: see audio/audio_output.cpp. */
+    if (SDL_InitSubSystem(SDL_INIT_AUDIO) < 0) pvz2_log("[sdl] no audio: %s", SDL_GetError());
     SDL_JoystickEventState(SDL_ENABLE);
     SDL_GameControllerEventState(SDL_ENABLE);
 
