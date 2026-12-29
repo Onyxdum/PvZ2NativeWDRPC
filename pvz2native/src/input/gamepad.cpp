@@ -2717,11 +2717,21 @@ void GamepadModule::probe_screen(SDL_Window *window) {
                 }
                 return n >= 3 ? sum / n : 1e9f;
             };
+            /* The whole gap counts, not its darkest line: that one is the shadow right below the card on 4.5.2
+             * (the box sat 5 px too high) and either side of the level bar on 6.6.1 (it jumped between them). */
+            std::vector<float> gap(static_cast<size_t>(np));
+            for (int ph = 0; ph < np; ++ph) gap[static_cast<size_t>(ph)] = mean_at(static_cast<float>(ph));
+            const int half = static_cast<int>(0.0065f * H);
             int best = -1;
-            float best_gap = 1e9f;
+            float best_sum = 1e12f, best_gap = 1e9f;
             for (int ph = 0; ph < np; ++ph) {
-                const float g = mean_at(static_cast<float>(ph));
-                if (g < best_gap) { best_gap = g; best = ph; }
+                float sum = 0.0f, low = 1e9f;
+                for (int k = -half; k <= half; ++k) {
+                    const float g = gap[static_cast<size_t>(((ph + k) % np + np) % np)];
+                    sum += g;
+                    low = std::min(low, g);
+                }
+                if (sum < best_sum) { best_sum = sum; best_gap = low; best = ph; }
             }
             if (best >= 0) {
                 const float card = mean_at(best + pitch * 0.5f) < 1e8f ? mean_at(best + pitch * 0.5f) : 0.0f;
@@ -2737,7 +2747,7 @@ void GamepadModule::probe_screen(SDL_Window *window) {
         auto same_rows = [](const std::vector<float> &a, const std::vector<float> &b) {
             if (a.size() != b.size()) return false;
             for (size_t i = 0; i < a.size(); ++i)
-                if (std::fabs(a[i] - b[i]) > 0.012f) return false;
+                if (std::fabs(a[i] - b[i]) > 0.004f) return false;
             return true;
         };
         if (same_rows(rows, chooser_cand_)) {
